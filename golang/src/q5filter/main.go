@@ -31,17 +31,23 @@ func loadConfig() (q5filter.FilterConfig, error) {
 		return q5filter.FilterConfig{}, err
 	}
 
+	tombstoneTTL, err := config.RequiredDuration("TOMBSTONE_TTL")
+	if err != nil {
+		return q5filter.FilterConfig{}, err
+	}
+
 	prefetch, err := config.OptionalInt("Q5_FILTER_PREFETCH", 1)
 	if err != nil {
 		return q5filter.FilterConfig{}, err
 	}
 
 	return q5filter.FilterConfig{
-		MOMHost:  momHost,
-		MOMPort:  momPort,
-		FilterID: filterID,
-		DataDir:  dataDir,
-		Prefetch: prefetch,
+		MOMHost:      momHost,
+		MOMPort:      momPort,
+		FilterID:     filterID,
+		DataDir:      dataDir,
+		TombstoneTTL: tombstoneTTL,
+		Prefetch:     prefetch,
 	}, nil
 }
 

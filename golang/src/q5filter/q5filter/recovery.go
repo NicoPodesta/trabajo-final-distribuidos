@@ -14,6 +14,13 @@ func (filter *Filter) recover() error {
 		return err
 	}
 	for _, clientID := range clientIDs {
+		if filter.tombstones.Has(clientID) {
+			slog.Info("Removing WAL of a finished client", "clientID", clientID)
+			if err := filter.store.Remove(clientID); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := filter.recoverClient(clientID); err != nil {
 			return err
 		}

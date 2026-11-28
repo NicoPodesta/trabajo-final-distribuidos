@@ -10,6 +10,10 @@ import (
 func (filter *Filter) processArticles(clientID string, batchID uint64, articles []inner.RecentArticleItem, body string) error {
 	filter.mu.Lock()
 	defer filter.mu.Unlock()
+	if filter.tombstones.Has(clientID) {
+		slog.Debug("Discarding articles of a finished client", "clientID", clientID)
+		return nil
+	}
 	state := filter.stateOf(clientID)
 
 	state.total += len(articles)
@@ -31,6 +35,10 @@ func (filter *Filter) processArticles(clientID string, batchID uint64, articles 
 func (filter *Filter) processAverage(clientID string, average uint64, body string) error {
 	filter.mu.Lock()
 	defer filter.mu.Unlock()
+	if filter.tombstones.Has(clientID) {
+		slog.Debug("Discarding average of a finished client", "clientID", clientID)
+		return nil
+	}
 	state := filter.stateOf(clientID)
 
 	if state.hasAverage {
@@ -69,6 +77,9 @@ func (filter *Filter) forget(clientID string) error {
 	filter.mu.Lock()
 	defer filter.mu.Unlock()
 
+	if err := filter.tombstones.Add(clientID); err != nil {
+		return err
+	}
 	delete(filter.clients, clientID)
 	return filter.store.Remove(clientID)
 }
