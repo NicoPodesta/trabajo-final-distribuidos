@@ -2,6 +2,8 @@ package q2imagefetcher
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -45,10 +48,20 @@ type imageFileWriter struct {
 	writer io.Writer
 }
 
-// Intenta descargar la imagen sin límite de tamaño y devuelve un archivo temporal.
-func DownloadImage(ctx context.Context, clientID, imageID, imageRef string) (*DownloadedImage, error) {
+// Reutiliza una imagen completa o intenta descargarla sin límite de tamaño.
+func DownloadImage(ctx context.Context, imagesDir, clientID, imageID, imageRef string) (*DownloadedImage, error) {
+	if strings.TrimSpace(imagesDir) == "" {
+		return nil, fmt.Errorf("image download requires an images directory")
+	}
 	if strings.TrimSpace(clientID) == "" || strings.TrimSpace(imageID) == "" {
 		return nil, fmt.Errorf("image download requires client_id and image_id")
+	}
+	completePath, partialPath := imageCachePaths(imagesDir, clientID, imageID)
+	if err := removeImageFile(partialPath); err != nil {
+		return nil, err
+	}
+	if image, err := cachedDownloadedImage(completePath); image != nil || err != nil {
+		return image, err
 	}
 
 	downloadCtx, cancel := context.WithTimeout(ctx, downloadBudget)
@@ -62,7 +75,7 @@ func DownloadImage(ctx context.Context, clientID, imageID, imageRef string) (*Do
 			return nil, fmt.Errorf("%w: download budget exhausted: %w", errImageSource, err)
 		}
 		var image *DownloadedImage
-		image, err = downloadImageAttempt(downloadCtx, clientID, imageID, imageRef)
+		image, err = downloadImageAttempt(downloadCtx, imageRef, partialPath, completePath, imagesDir)
 		if err == nil {
 			return image, nil
 		}
@@ -108,7 +121,7 @@ func DownloadImage(ctx context.Context, clientID, imageID, imageRef string) (*Do
 	return nil, fmt.Errorf("image download failed after %d attempts: %w", downloadMaxAttempts, err)
 }
 
-func downloadImageAttempt(ctx context.Context, clientID, imageID, imageRef string) (download *DownloadedImage, err error) {
+func downloadImageAttempt(ctx context.Context, imageRef, partialPath, completePath, imagesDir string) (download *DownloadedImage, err error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, imageRef, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: creating HTTP request: %w", errImageSource, err)
@@ -146,23 +159,25 @@ func downloadImageAttempt(ctx context.Context, clientID, imageID, imageRef strin
 		return nil, sourceErr
 	}
 
-	pattern := fmt.Sprintf("q2-%.64s-%.64s-*.tmp", url.PathEscape(clientID), url.PathEscape(imageID))
-	file, err := os.CreateTemp("", pattern)
+	file, err := os.OpenFile(partialPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return nil, fmt.Errorf("%w: creating temporary image: %w", errImageLocal, err)
+		return nil, fmt.Errorf("%w: creating partial image: %w", errImageLocal, err)
 	}
-	// Se conserva el archivo cuando se descarga de manera correcta
+	closed := false
+	renamed := false
 	defer func() {
-		if closeErr := file.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("%w: closing temporary image after download: %w", errImageLocal, closeErr))
+		if !closed {
+			if closeErr := file.Close(); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("%w: closing partial image: %w", errImageLocal, closeErr))
+			}
 		}
-		if err != nil {
+		if !renamed {
 			download = nil
-			err = errors.Join(err, removeTemporaryImage(file.Name()))
+			err = errors.Join(err, removeImageFile(partialPath))
 		}
 	}()
 
-	// Escribe la imagen por chunks en el archivo temporal
+	// Escribe la imagen por chunks antes de hacerla visible en la cache.
 	size, err := io.Copy(imageFileWriter{writer: file}, response.Body)
 	if err != nil {
 		if errors.Is(err, errImageLocal) {
@@ -179,7 +194,45 @@ func downloadImageAttempt(ctx context.Context, clientID, imageID, imageRef strin
 	if err := ctx.Err(); err != nil {
 		return nil, &retryableImageError{cause: fmt.Errorf("%w: finishing image download: %w", errImageSource, err)}
 	}
-	return &DownloadedImage{Path: file.Name(), Size: size}, nil
+	if err := file.Sync(); err != nil {
+		return nil, fmt.Errorf("%w: syncing partial image: %w", errImageLocal, err)
+	}
+	closeErr := file.Close()
+	closed = true
+	if closeErr != nil {
+		return nil, fmt.Errorf("%w: closing partial image: %w", errImageLocal, closeErr)
+	}
+	if err := os.Rename(partialPath, completePath); err != nil {
+		return nil, fmt.Errorf("%w: committing downloaded image: %w", errImageLocal, err)
+	}
+	renamed = true
+	if err := syncImageDirectory(imagesDir); err != nil {
+		return nil, fmt.Errorf("%w: syncing image cache: %w", errImageLocal, err)
+	}
+	return &DownloadedImage{Path: completePath, Size: size}, nil
+}
+
+func imageCachePaths(imagesDir, clientID, imageID string) (string, string) {
+	key := sha256.Sum256([]byte(clientID + "\x00" + imageID))
+	base := filepath.Join(imagesDir, hex.EncodeToString(key[:]))
+	return base + ".img", base + ".part"
+}
+
+func cachedDownloadedImage(path string) (*DownloadedImage, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: checking cached image: %w", errImageLocal, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: cached image %q is not a regular file", errImageLocal, path)
+	}
+	if info.Size() == 0 {
+		return nil, removeImageFile(path)
+	}
+	return &DownloadedImage{Path: path, Size: info.Size()}, nil
 }
 
 func isRetryableHTTPStatus(statusCode int) bool {
@@ -232,14 +285,22 @@ func (w imageFileWriter) Write(data []byte) (int, error) {
 		err = io.ErrShortWrite
 	}
 	if err != nil {
-		return n, fmt.Errorf("%w: writing temporary image: %w", errImageLocal, err)
+		return n, fmt.Errorf("%w: writing partial image: %w", errImageLocal, err)
 	}
 	return n, nil
 }
 
-func removeTemporaryImage(path string) error {
+func removeImageFile(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: removing temporary image %q: %w", errImageLocal, path, err)
+		return fmt.Errorf("%w: removing image file %q: %w", errImageLocal, path, err)
 	}
 	return nil
+}
+
+func syncImageDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }

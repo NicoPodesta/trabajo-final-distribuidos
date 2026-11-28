@@ -395,6 +395,7 @@ services:
     environment:
     - MOM_HOST=rabbitmq
     - MOM_PORT=5672
+    - DATA_DIR=/data
     - CHUNK_SIZE=65536
     - Q2_MAX_PENDING_REQUESTS=${Q2_MAX_PENDING_REQUESTS:-4}
     - Q2_DOWNLOAD_WORKERS=${Q2_DOWNLOAD_WORKERS:-3}
@@ -414,6 +415,7 @@ services:
     environment:
     - MOM_HOST=rabbitmq
     - MOM_PORT=5672
+    - DATA_DIR=/data
     - CHUNK_SIZE=65536
     - Q2_MAX_PENDING_REQUESTS=${Q2_MAX_PENDING_REQUESTS:-4}
     - Q2_DOWNLOAD_WORKERS=${Q2_DOWNLOAD_WORKERS:-3}
@@ -433,6 +435,7 @@ services:
     environment:
     - MOM_HOST=rabbitmq
     - MOM_PORT=5672
+    - DATA_DIR=/data
     - CHUNK_SIZE=65536
     - Q2_MAX_PENDING_REQUESTS=${Q2_MAX_PENDING_REQUESTS:-4}
     - Q2_DOWNLOAD_WORKERS=${Q2_DOWNLOAD_WORKERS:-3}

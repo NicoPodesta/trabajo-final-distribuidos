@@ -29,11 +29,8 @@ func (f *Fetcher) publishImages(ctx context.Context, cancel context.CancelCauseF
 	var processingErr error
 	for event := range events {
 		if ctx.Err() != nil {
-			// No empezar publicaciones al apagar. Las imágenes entregadas todavía
-			// pertenecen a esta etapa y deben limpiarse antes de cerrar conexiones
-			if event.image != nil {
-				processingErr = errors.Join(processingErr, removeTemporaryImage(event.image.Path))
-			}
+			// No empezar publicaciones al apagar. Las imágenes completas quedan en
+			// cache para que la reentrega no repita el GET.
 			if event.kind == requestReceived || event.kind == eofReceived {
 				event.receipt.nack()
 			}
@@ -119,7 +116,7 @@ func (f *Fetcher) resolveImage(ctx context.Context, event pipelineEvent, state *
 	if !exists {
 		err := fmt.Errorf("Q2 download result without pending request: client %q image %q", event.job.clientID, event.job.imageID)
 		if event.image != nil {
-			err = errors.Join(err, removeTemporaryImage(event.image.Path))
+			err = errors.Join(err, removeImageFile(event.image.Path))
 		}
 		return err
 	}
@@ -153,6 +150,12 @@ func (f *Fetcher) resolveImage(ctx context.Context, event pipelineEvent, state *
 	// Si la publicación terminó, una cancelación posterior permite este ACK
 	for _, receipt := range pending.receipts {
 		receipt.ack()
+	}
+	if event.image != nil {
+		if err := removeImageFile(event.image.Path); err != nil {
+			slog.Warn("Failed to remove confirmed Q2 image", "clientID", event.job.clientID,
+				"imageID", event.job.imageID, "path", event.image.Path, "err", err)
+		}
 	}
 	delete(state.images, event.job.imageID)
 	state.completed[event.job.imageID] = true

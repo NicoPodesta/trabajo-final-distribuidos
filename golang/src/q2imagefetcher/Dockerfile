@@ -12,5 +12,5 @@ RUN CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o bin/q2imagefetcher ./q2
 FROM busybox:latest
 COPY --from=builder /build/bin/q2imagefetcher /q2imagefetcher
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-RUN mkdir -p /tmp
+RUN mkdir -p /tmp /data
 ENTRYPOINT ["./q2imagefetcher"]

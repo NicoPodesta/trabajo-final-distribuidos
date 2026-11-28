@@ -3,6 +3,9 @@ package q2imagefetcher
 import (
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/resultpublisher"
@@ -13,6 +16,7 @@ const imageDownloadsQueueName = "image_downloads"
 type FetcherConfig struct {
 	MOMHost            string
 	MOMPort            int
+	DataDir            string
 	ChunkSize          int
 	MaxPendingRequests int
 	DownloadWorkers    int
@@ -26,6 +30,7 @@ type Fetcher struct {
 	queueName          string
 	downloadsQueue     middleware.Middleware
 	publisher          imagePublisher
+	imagesDir          string
 	chunkSize          int
 	maxPendingRequests int
 	downloadWorkers    int
@@ -53,6 +58,16 @@ func NewFetcher(config FetcherConfig) (*Fetcher, error) {
 	if config.DownloadWorkers < 1 || config.DownloadWorkers > config.MaxPendingRequests {
 		return nil, fmt.Errorf("Q2_DOWNLOAD_WORKERS must be between 1 and Q2_MAX_PENDING_REQUESTS")
 	}
+	if strings.TrimSpace(config.DataDir) == "" {
+		return nil, fmt.Errorf("DATA_DIR must not be empty")
+	}
+	imagesDir := filepath.Join(config.DataDir, "images")
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		return nil, fmt.Errorf("creating Q2 image cache %q: %w", imagesDir, err)
+	}
+	if err := syncImageDirectory(config.DataDir); err != nil {
+		return nil, fmt.Errorf("syncing Q2 data directory %q: %w", config.DataDir, err)
+	}
 	settings := middleware.ConnSettings{Hostname: config.MOMHost, Port: config.MOMPort}
 	queueName := imageDownloadsQueueName
 	if config.FetcherAmount > 1 {
@@ -67,6 +82,7 @@ func NewFetcher(config FetcherConfig) (*Fetcher, error) {
 		queueName:          queueName,
 		downloadsQueue:     queue,
 		publisher:          resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout),
+		imagesDir:          imagesDir,
 		chunkSize:          config.ChunkSize,
 		maxPendingRequests: config.MaxPendingRequests,
 		downloadWorkers:    config.DownloadWorkers,

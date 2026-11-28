@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math"
 	"os"
 
@@ -13,16 +12,16 @@ import (
 	"trabajo-final-distribuidos/common/result"
 )
 
-// Asume la responsabilidad del archivo temporal recibido, lo abre para publicar sus
-// chunks e intenta cerrarlo y borrarlo tanto ante éxito como ante error
+// Abre la imagen completa de la cache y publica todos sus chunks. El archivo se
+// conserva hasta que el pedido de entrada sea confirmado.
 func (f *Fetcher) publishDownloadedImage(ctx context.Context, clientID, imageID string, request inner.ImageDownloadRequest, image *DownloadedImage) (err error) {
 	file, err := os.Open(image.Path)
 	if err != nil {
-		return errors.Join(fmt.Errorf("opening temporary image: %w", err), removeTemporaryImage(image.Path))
+		return errors.Join(fmt.Errorf("%w: opening cached image: %w", errImageLocal, err), removeImageFile(image.Path))
 	}
 
-	published := false
-	defer func() { err = errors.Join(err, cleanupSentImage(file, image.Path, published)) }()
+	discard := false
+	defer func() { err = errors.Join(err, closeCachedImage(file, image.Path, discard)) }()
 
 	buffer := make([]byte, int(min(int64(f.chunkSize), image.Size)))
 	remaining := image.Size
@@ -35,7 +34,8 @@ func (f *Fetcher) publishDownloadedImage(ctx context.Context, clientID, imageID 
 		}
 		data := buffer[:int(min(int64(len(buffer)), remaining))]
 		if _, err := io.ReadFull(file, data); err != nil {
-			return fmt.Errorf("reading temporary image: %w", err)
+			discard = true
+			return fmt.Errorf("%w: reading cached image: %w", errImageLocal, err)
 		}
 		remaining -= int64(len(data))
 		chunk := result.Q2ImageChunk{
@@ -59,21 +59,16 @@ func (f *Fetcher) publishDownloadedImage(ctx context.Context, clientID, imageID 
 			return fmt.Errorf("publishing chunk %d: %w", seq, err)
 		}
 	}
-	// Una cancelación posterior no convierte esta publicación en fallo
-	published = true
 	return nil
 }
 
-func cleanupSentImage(file io.Closer, path string, published bool) error {
+func closeCachedImage(file io.Closer, path string, discard bool) error {
 	var cleanupErr error
 	if err := file.Close(); err != nil {
-		cleanupErr = fmt.Errorf("%w: closing temporary image after reading: %w", errImageLocal, err)
+		cleanupErr = fmt.Errorf("%w: closing cached image after reading: %w", errImageLocal, err)
 	}
-	// Intentar el borrado aun si falló el cierre
-	cleanupErr = errors.Join(cleanupErr, removeTemporaryImage(path))
-	if published && cleanupErr != nil {
-		slog.Warn("Failed to clean up published image", "path", path, "err", cleanupErr)
-		return nil
+	if discard {
+		cleanupErr = errors.Join(cleanupErr, removeImageFile(path))
 	}
 	return cleanupErr
 }

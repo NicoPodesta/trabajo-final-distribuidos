@@ -27,6 +27,10 @@ func loadConfig() (q2imagefetcher.FetcherConfig, error) {
 	if momPort < 1 || momPort > 65535 {
 		return q2imagefetcher.FetcherConfig{}, fmt.Errorf("MOM_PORT must be between 1 and 65535: %d", momPort)
 	}
+	dataDir, err := config.RequiredString("DATA_DIR")
+	if err != nil {
+		return q2imagefetcher.FetcherConfig{}, err
+	}
 	chunkSize, err := config.OptionalInt("CHUNK_SIZE", result.DefaultQ2ChunkSize)
 	if err != nil {
 		return q2imagefetcher.FetcherConfig{}, err
@@ -55,6 +59,7 @@ func loadConfig() (q2imagefetcher.FetcherConfig, error) {
 	return q2imagefetcher.FetcherConfig{
 		MOMHost:            momHost,
 		MOMPort:            momPort,
+		DataDir:            dataDir,
 		ChunkSize:          chunkSize,
 		MaxPendingRequests: maxPendingRequests,
 		DownloadWorkers:    downloadWorkers,
