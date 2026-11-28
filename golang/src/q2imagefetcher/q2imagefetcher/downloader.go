@@ -5,21 +5,36 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	downloadTimeout    = 10 * time.Second
-	downloadBudget     = 5 * time.Second
-	downloadRetries    = 3
-	downloadRetryDelay = 1 * time.Second
+	downloadBudget      = 5 * time.Second
+	downloadMaxAttempts = 4
+	downloadRetryDelay  = 1 * time.Second
 )
 
 var errImageNotFound = errors.New("image not found")
+
+type retryableImageError struct {
+	cause         error
+	retryAfter    time.Duration
+	hasRetryAfter bool
+}
+
+func (e *retryableImageError) Error() string {
+	return e.cause.Error()
+}
+
+func (e *retryableImageError) Unwrap() error {
+	return e.cause
+}
 
 type DownloadedImage struct {
 	Path string
@@ -39,7 +54,7 @@ func DownloadImage(ctx context.Context, clientID, imageID, imageRef string) (*Do
 	downloadCtx, cancel := context.WithTimeout(ctx, downloadBudget)
 	defer cancel()
 	var err error
-	for attempt := 0; attempt <= downloadRetries; attempt++ {
+	for attempt := 1; attempt <= downloadMaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -51,24 +66,46 @@ func DownloadImage(ctx context.Context, clientID, imageID, imageRef string) (*Do
 		if err == nil {
 			return image, nil
 		}
-		// El timeout HTTP es reintentable, la cancelación del Fetcher no.
+		// La cancelación del Fetcher deja el pedido pendiente para reentrega.
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, errors.Join(ctxErr, err)
+			return nil, ctxErr
 		}
-		if !isImageSourceError(err) || errors.Is(err, errImageNotFound) {
+		if downloadCtx.Err() != nil {
+			return nil, fmt.Errorf("%w: download budget exhausted: %w", errImageSource, downloadCtx.Err())
+		}
+		var retryable *retryableImageError
+		if !isImageSourceError(err) || !errors.As(err, &retryable) {
 			return nil, err
 		}
-		if attempt < downloadRetries {
-			timer := time.NewTimer(downloadRetryDelay)
-			select {
-			case <-downloadCtx.Done():
-				timer.Stop()
-				return nil, fmt.Errorf("%w: download budget exhausted: %w", errImageSource, downloadCtx.Err())
-			case <-timer.C:
+		if attempt == downloadMaxAttempts {
+			return nil, fmt.Errorf("image download failed after %d attempts: %w", attempt, err)
+		}
+
+		retryDelay := downloadRetryDelay
+		if retryable.hasRetryAfter {
+			retryDelay = retryable.retryAfter
+		}
+		if deadline, ok := downloadCtx.Deadline(); ok && retryDelay >= time.Until(deadline) {
+			return nil, fmt.Errorf("%w: retry delay %s exceeds remaining download budget: %w", errImageSource, retryDelay, err)
+		}
+		if retryDelay <= 0 {
+			continue
+		}
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-downloadCtx.Done():
+			timer.Stop()
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
+			return nil, fmt.Errorf("%w: download budget exhausted: %w", errImageSource, downloadCtx.Err())
+		case <-timer.C:
 		}
 	}
-	return nil, fmt.Errorf("image download failed after %d attempts: %w", downloadRetries+1, err)
+	return nil, fmt.Errorf("image download failed after %d attempts: %w", downloadMaxAttempts, err)
 }
 
 func downloadImageAttempt(ctx context.Context, clientID, imageID, imageRef string) (download *DownloadedImage, err error) {
@@ -76,18 +113,37 @@ func downloadImageAttempt(ctx context.Context, clientID, imageID, imageRef strin
 	if err != nil {
 		return nil, fmt.Errorf("%w: creating HTTP request: %w", errImageSource, err)
 	}
+	if request.URL.Scheme != "http" && request.URL.Scheme != "https" {
+		return nil, fmt.Errorf("%w: unsupported image URL scheme %q", errImageSource, request.URL.Scheme)
+	}
+	if request.URL.Host == "" {
+		return nil, fmt.Errorf("%w: image URL has no host", errImageSource)
+	}
 	request.Header.Set("User-Agent", "trabajo-final-distribuidos")
-	client := http.Client{Timeout: downloadTimeout}
+	client := http.Client{}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("%w: requesting image: %w", errImageSource, err)
+		sourceErr := fmt.Errorf("%w: requesting image: %w", errImageSource, err)
+		if isRetryableRequestError(err) {
+			return nil, &retryableImageError{cause: sourceErr}
+		}
+		return nil, sourceErr
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("%w: %w: HTTP %s", errImageSource, errImageNotFound, response.Status)
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: image download returned HTTP %s", errImageSource, response.Status)
+		sourceErr := fmt.Errorf("%w: image download returned HTTP %s", errImageSource, response.Status)
+		if isRetryableHTTPStatus(response.StatusCode) {
+			retryAfter, hasRetryAfter := parseRetryAfter(response.Header.Get("Retry-After"), time.Now())
+			return nil, &retryableImageError{
+				cause:         sourceErr,
+				retryAfter:    retryAfter,
+				hasRetryAfter: hasRetryAfter,
+			}
+		}
+		return nil, sourceErr
 	}
 
 	pattern := fmt.Sprintf("q2-%.64s-%.64s-*.tmp", url.PathEscape(clientID), url.PathEscape(imageID))
@@ -112,18 +168,62 @@ func downloadImageAttempt(ctx context.Context, clientID, imageID, imageRef strin
 		if errors.Is(err, errImageLocal) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: reading image response: %w", errImageSource, err)
+		return nil, &retryableImageError{cause: fmt.Errorf("%w: reading image response: %w", errImageSource, err)}
 	}
 	if size == 0 {
-		return nil, fmt.Errorf("%w: image download is empty", errImageSource)
+		return nil, &retryableImageError{cause: fmt.Errorf("%w: image download is empty", errImageSource)}
 	}
 	if response.ContentLength >= 0 && size != response.ContentLength {
-		return nil, fmt.Errorf("%w: image download size mismatch: expected %d bytes, got %d", errImageSource, response.ContentLength, size)
+		return nil, &retryableImageError{cause: fmt.Errorf("%w: image download size mismatch: expected %d bytes, got %d", errImageSource, response.ContentLength, size)}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("%w: finishing image download: %w", errImageSource, err)
+		return nil, &retryableImageError{cause: fmt.Errorf("%w: finishing image download: %w", errImageSource, err)}
 	}
 	return &DownloadedImage{Path: file.Name(), Size: size}, nil
+}
+
+func isRetryableHTTPStatus(statusCode int) bool {
+	return statusCode == http.StatusRequestTimeout ||
+		statusCode == http.StatusTooManyRequests
+}
+
+func isRetryableRequestError(err error) bool {
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		err = requestErr.Err
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var networkErr net.Error
+	return errors.As(err, &networkErr)
+}
+
+func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, false
+	}
+	seconds, err := strconv.ParseUint(value, 10, 64)
+	if err == nil {
+		const maxDuration = time.Duration(1<<63 - 1)
+		if seconds > uint64(maxDuration/time.Second) {
+			return maxDuration, true
+		}
+		return time.Duration(seconds) * time.Second, true
+	}
+	if numberErr, ok := err.(*strconv.NumError); ok && numberErr.Err == strconv.ErrRange {
+		return time.Duration(1<<63 - 1), true
+	}
+	retryAt, err := http.ParseTime(value)
+	if err != nil {
+		return 0, false
+	}
+	delay := retryAt.Sub(now)
+	if delay < 0 {
+		delay = 0
+	}
+	return delay, true
 }
 
 func (w imageFileWriter) Write(data []byte) (int, error) {
