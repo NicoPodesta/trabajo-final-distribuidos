@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/shutdown"
 	"trabajo-final-distribuidos/common/walstage"
@@ -62,6 +63,7 @@ func NewWordCounter(config WordCounterConfig, markError func(error)) (*WordCount
 		IsDuplicate: counter.isDuplicate,
 		Apply:       counter.apply,
 		Publish:     counter.publishPartialTop,
+		Discard:     counter.discard,
 	})
 	if err != nil {
 		conns.Close()
@@ -81,6 +83,16 @@ func (counter *WordCounter) Run() error {
 	if err := counter.stage.Recover(); err != nil {
 		return err
 	}
+
+	controlListener, err := control.Start(counter.conns.Settings, fmt.Sprintf("q4_word_counter_%d", counter.shard), counter.stage.Forget, counter.markError)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := controlListener.Close(); err != nil {
+			slog.Error("While closing control listener", "err", err)
+		}
+	}()
 
 	shutdown.OnSignal(func() { _ = counter.wordCountsQueue.StopConsuming() })
 	slog.Info("Consuming word counts from RabbitMQ...", "queue", counter.queueName)

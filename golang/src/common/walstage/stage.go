@@ -2,6 +2,7 @@ package walstage
 
 import (
 	"log/slog"
+	"sync"
 
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/wal"
@@ -22,9 +23,11 @@ type Handlers[U Update, R any] struct {
 	IsDuplicate func(update U) bool
 	Apply       func(update U) (R, bool)
 	Publish     func(clientID string, result R) error
+	Discard     func(clientID string)
 }
 
 type Stage[U Update, R any] struct {
+	mu       sync.Mutex
 	name     string
 	store    *wal.Store
 	handlers Handlers[U, R]
@@ -43,6 +46,9 @@ func (stage *Stage[U, R]) Close() error {
 }
 
 func (stage *Stage[U, R]) Handle(msg middleware.Message) error {
+	stage.mu.Lock()
+	defer stage.mu.Unlock()
+
 	received, err := stage.handlers.Decode(msg)
 	if err != nil {
 		slog.Error("Discarding invalid message", "stage", stage.name, "err", err)
@@ -66,6 +72,14 @@ func (stage *Stage[U, R]) Handle(msg middleware.Message) error {
 		return nil
 	}
 	return stage.emit(received.Client(), result)
+}
+
+func (stage *Stage[U, R]) Forget(clientID string) error {
+	stage.mu.Lock()
+	defer stage.mu.Unlock()
+
+	stage.handlers.Discard(clientID)
+	return stage.store.Remove(clientID)
 }
 
 func (stage *Stage[U, R]) emit(clientID string, result R) error {

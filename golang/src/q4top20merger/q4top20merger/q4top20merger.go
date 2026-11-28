@@ -3,6 +3,7 @@ package q4top20merger
 import (
 	"log/slog"
 
+	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/result"
 	"trabajo-final-distribuidos/common/resultpublisher"
@@ -22,6 +23,7 @@ type TopMergerConfig struct {
 }
 
 type TopMerger struct {
+	settings          middleware.ConnSettings
 	partialTop20Queue middleware.Middleware
 	resultsPublisher  *resultpublisher.Publisher
 	amount            uint64
@@ -38,6 +40,7 @@ func NewTopMerger(config TopMergerConfig, markError func(error)) (*TopMerger, er
 	}
 
 	merger := &TopMerger{
+		settings:          settings,
 		partialTop20Queue: partialTop20Queue,
 		resultsPublisher:  resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout),
 		amount:            uint64(config.Q4WordCounterAmount),
@@ -49,6 +52,7 @@ func NewTopMerger(config TopMergerConfig, markError func(error)) (*TopMerger, er
 		IsDuplicate: merger.isDuplicate,
 		Apply:       merger.apply,
 		Publish:     merger.publishFinalTop,
+		Discard:     merger.discard,
 	})
 	if err != nil {
 		_ = partialTop20Queue.Close()
@@ -78,6 +82,16 @@ func (merger *TopMerger) Run() error {
 	if err := merger.stage.Recover(); err != nil {
 		return err
 	}
+
+	controlListener, err := control.Start(merger.settings, "q4_top20_merger", merger.stage.Forget, merger.markError)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := controlListener.Close(); err != nil {
+			slog.Error("While closing control listener", "err", err)
+		}
+	}()
 
 	shutdown.OnSignal(func() { _ = merger.partialTop20Queue.StopConsuming() })
 	slog.Info("Consuming partial tops from RabbitMQ...", "queue", partialTop20QueueName)

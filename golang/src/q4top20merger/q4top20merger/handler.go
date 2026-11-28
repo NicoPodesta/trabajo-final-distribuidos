@@ -61,3 +61,7 @@ func (merger *TopMerger) apply(received update) ([]result.Q4Result, bool) {
 	delete(merger.clients, received.clientID)
 	return state.candidates(), true
 }
+
+func (merger *TopMerger) discard(clientID string) {
+	delete(merger.clients, clientID)
+}

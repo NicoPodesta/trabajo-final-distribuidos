@@ -60,3 +60,7 @@ func (aggregator *AvgAggregator) apply(received update) (totals, bool) {
 	delete(aggregator.clients, received.clientID)
 	return state.totals(), true
 }
+
+func (aggregator *AvgAggregator) discard(clientID string) {
+	delete(aggregator.clients, clientID)
+}

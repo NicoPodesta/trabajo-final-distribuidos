@@ -74,3 +74,7 @@ func (partial *AvgPartial) apply(received update) (totals, bool) {
 	delete(partial.clients, received.clientID)
 	return state.totals, true
 }
+
+func (partial *AvgPartial) discard(clientID string) {
+	delete(partial.clients, clientID)
+}

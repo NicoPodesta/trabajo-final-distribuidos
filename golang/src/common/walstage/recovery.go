@@ -15,6 +15,9 @@ type replayed[R any] struct {
 }
 
 func (stage *Stage[U, R]) Recover() error {
+	stage.mu.Lock()
+	defer stage.mu.Unlock()
+
 	clientIDs, err := stage.store.Clients()
 	if err != nil {
 		return err

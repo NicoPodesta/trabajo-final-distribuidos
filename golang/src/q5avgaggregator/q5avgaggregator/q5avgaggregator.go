@@ -3,6 +3,7 @@ package q5avgaggregator
 import (
 	"log/slog"
 
+	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/shutdown"
@@ -22,6 +23,7 @@ type AvgAggregatorConfig struct {
 }
 
 type AvgAggregator struct {
+	settings         middleware.ConnSettings
 	avgPartialsQueue middleware.Middleware
 	averageExchange  middleware.Middleware
 	amount           uint64
@@ -52,6 +54,7 @@ func NewAvgAggregator(config AvgAggregatorConfig, markError func(error)) (*AvgAg
 	}
 
 	aggregator := &AvgAggregator{
+		settings:         settings,
 		avgPartialsQueue: avgPartialsQueue,
 		averageExchange:  averageExchange,
 		amount:           uint64(config.Q5AvgPartialAmount),
@@ -63,6 +66,7 @@ func NewAvgAggregator(config AvgAggregatorConfig, markError func(error)) (*AvgAg
 		IsDuplicate: aggregator.isDuplicate,
 		Apply:       aggregator.apply,
 		Publish:     aggregator.publishAverage,
+		Discard:     aggregator.discard,
 	})
 	if err != nil {
 		_ = avgPartialsQueue.Close()
@@ -92,6 +96,16 @@ func (aggregator *AvgAggregator) Run() error {
 	if err := aggregator.stage.Recover(); err != nil {
 		return err
 	}
+
+	controlListener, err := control.Start(aggregator.settings, "q5_avg_aggregator", aggregator.stage.Forget, aggregator.markError)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := controlListener.Close(); err != nil {
+			slog.Error("While closing control listener", "err", err)
+		}
+	}()
 
 	shutdown.OnSignal(func() { _ = aggregator.avgPartialsQueue.StopConsuming() })
 	slog.Info("Consuming avg partials from RabbitMQ...", "queue", avgPartialsQueueName)

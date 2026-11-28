@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"trabajo-final-distribuidos/common/batchshard"
+	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/shutdown"
 	"trabajo-final-distribuidos/common/walstage"
@@ -70,6 +71,7 @@ func NewAvgPartial(config AvgPartialConfig, markError func(error)) (partial *Avg
 		IsDuplicate: partial.isDuplicate,
 		Apply:       partial.apply,
 		Publish:     partial.publishPartial,
+		Discard:     partial.discard,
 	})
 	if err != nil {
 		return nil, err
@@ -88,6 +90,16 @@ func (partial *AvgPartial) Run() error {
 	if err := partial.stage.Recover(); err != nil {
 		return err
 	}
+
+	controlListener, err := control.Start(partial.conns.Settings, fmt.Sprintf("q5_avg_partial_%d", partial.shard), partial.stage.Forget, partial.markError)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := controlListener.Close(); err != nil {
+			slog.Error("While closing control listener", "err", err)
+		}
+	}()
 
 	shutdown.OnSignal(func() { _ = partial.historicalCountsQueue.StopConsuming() })
 	slog.Info("Consuming historical counts from RabbitMQ...", "queue", partial.queueName)

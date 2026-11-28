@@ -76,3 +76,7 @@ func (counter *WordCounter) apply(received update) (map[string]uint32, bool) {
 	delete(counter.clients, received.clientID)
 	return state.counts, true
 }
+
+func (counter *WordCounter) discard(clientID string) {
+	delete(counter.clients, clientID)
+}
