@@ -26,30 +26,34 @@ type sessionDelivery struct {
 }
 
 type clientSession struct {
-	clientID           string
-	conn               net.Conn
-	writer             *external.Writer
-	writeLock          sync.Mutex
-	writeTimeout       time.Duration
-	ackTimeout         time.Duration
-	doneChannel        chan struct{}
-	closeOnce          sync.Once
-	inboundEOFDone     chan struct{}
-	inboundEOFOnce     sync.Once
-	expectedQueries    int
-	expectedEOFs       map[inner.QueryID]int
-	receivedEOFs       map[inner.QueryID]int
-	completedCount     int
-	outboundEOFSent    bool
-	q2EOFs             map[int]bool
-	q1TotalBatches     uint64
-	q1TotalKnown       bool
-	q1QueryCompleted   bool
-	q1CompletedBatches map[uint64]struct{}
-	q2ManifestBatches  *batchTracker
-	q2Manifests        map[uint64][]string
-	q5Batches          *batchTracker
-	ackChan            chan struct{}
+	clientID            string
+	conn                net.Conn
+	writer              *external.Writer
+	writeLock           sync.Mutex
+	writeTimeout        time.Duration
+	ackTimeout          time.Duration
+	doneChannel         chan struct{}
+	closeOnce           sync.Once
+	inboundEOFDone      chan struct{}
+	inboundEOFOnce      sync.Once
+	expectedQueries     int
+	expectedEOFs        map[inner.QueryID]int
+	receivedEOFs        map[inner.QueryID]int
+	completedCount      int
+	outboundEOFSent     bool
+	q2EOFs              map[int]bool
+	q1TotalBatches      uint64
+	q1TotalKnown        bool
+	q1QueryCompleted    bool
+	q1CompletedBatches  map[uint64]struct{}
+	q2ManifestBatches   *batchTracker
+	q2Manifests         map[uint64][]string
+	q2ExpectedRequests  map[string]struct{}
+	q2ObservedRequests  map[string]struct{}
+	q2CompletedRequests map[string]struct{}
+	q2QueryCompleted    bool
+	q5Batches           *batchTracker
+	ackChan             chan struct{}
 
 	deliveryLock sync.Mutex
 	closed       bool
@@ -72,22 +76,24 @@ func newClientSession(
 		ackTimeout = defaultSessionAckTimeout
 	}
 	return &clientSession{
-		clientID:           clientID,
-		conn:               conn,
-		writer:             external.NewWriter(conn),
-		writeTimeout:       writeTimeout,
-		ackTimeout:         ackTimeout,
-		doneChannel:        make(chan struct{}),
-		inboundEOFDone:     make(chan struct{}),
-		expectedQueries:    expectedQueries,
-		expectedEOFs:       expectedEOFs,
-		receivedEOFs:       make(map[inner.QueryID]int),
-		q1CompletedBatches: make(map[uint64]struct{}),
-		q2ManifestBatches:  newBatchTracker("Q2 manifest"),
-		q2Manifests:        make(map[uint64][]string),
-		q5Batches:          newBatchTracker("Q5"),
-		ackChan:            make(chan struct{}, 1),
-		notifyCh:           make(chan struct{}, 1),
+		clientID:            clientID,
+		conn:                conn,
+		writer:              external.NewWriter(conn),
+		writeTimeout:        writeTimeout,
+		ackTimeout:          ackTimeout,
+		doneChannel:         make(chan struct{}),
+		inboundEOFDone:      make(chan struct{}),
+		expectedQueries:     expectedQueries,
+		expectedEOFs:        expectedEOFs,
+		receivedEOFs:        make(map[inner.QueryID]int),
+		q1CompletedBatches:  make(map[uint64]struct{}),
+		q2ManifestBatches:   newBatchTracker("Q2 manifest"),
+		q2Manifests:         make(map[uint64][]string),
+		q2ObservedRequests:  make(map[string]struct{}),
+		q2CompletedRequests: make(map[string]struct{}),
+		q5Batches:           newBatchTracker("Q5"),
+		ackChan:             make(chan struct{}, 1),
+		notifyCh:            make(chan struct{}, 1),
 	}
 }
 
@@ -211,8 +217,8 @@ func (s *clientSession) processSessionDelivery(d sessionDelivery) error {
 }
 
 func (s *clientSession) processDelivery(d sessionDelivery) error {
-	if d.header.QueryID == inner.Q2 && d.header.Type == inner.MsgManifest {
-		return s.processQ2Manifest(d)
+	if d.header.QueryID == inner.Q2 {
+		return s.processQ2Delivery(d)
 	}
 	if d.header.QueryID == inner.Q1 {
 		switch d.header.Type {
@@ -265,6 +271,72 @@ func (s *clientSession) processDelivery(d sessionDelivery) error {
 	return s.completeQ1IfReady()
 }
 
+func (s *clientSession) processQ2Delivery(d sessionDelivery) error {
+	switch d.header.Type {
+	case inner.MsgManifest:
+		return s.processQ2Manifest(d)
+	case inner.MsgEOF:
+		slog.Debug("Ignoring legacy Q2 EOF", "clientID", s.clientID)
+		return nil
+	case inner.MsgChunk:
+		return s.processQ2Chunk(d)
+	case inner.MsgData:
+		return s.processQ2Results(d)
+	default:
+		return fmt.Errorf("unexpected Q2 result type: %d", d.header.Type)
+	}
+}
+
+func (s *clientSession) processQ2Chunk(d sessionDelivery) error {
+	chunkMsg, err := inner.DeserializeQ2ImageChunk(&d.msg)
+	if err != nil {
+		return err
+	}
+	requestID := chunkMsg.Chunk.ImageID
+	if _, completed := s.q2CompletedRequests[requestID]; completed {
+		slog.Debug("Discarding result for completed Q2 request", "clientID", s.clientID, "requestID", requestID)
+		return nil
+	}
+	if err := s.validateQ2Request(requestID); err != nil {
+		return err
+	}
+	if err := s.sendQ2ImageChunk(&chunkMsg.Chunk); err != nil {
+		return err
+	}
+	s.q2ObservedRequests[requestID] = struct{}{}
+	if !chunkMsg.Chunk.Last {
+		return nil
+	}
+	s.q2CompletedRequests[requestID] = struct{}{}
+	return s.completeQ2IfReady()
+}
+
+func (s *clientSession) processQ2Results(d sessionDelivery) error {
+	resultsMsg, err := inner.DeserializeQ2Results(&d.msg)
+	if err != nil {
+		return err
+	}
+	for i := range resultsMsg.Records {
+		res := &resultsMsg.Records[i]
+		if res.RequestID == "" {
+			return errors.New("Q2 data result requires request_id")
+		}
+		if _, completed := s.q2CompletedRequests[res.RequestID]; completed {
+			slog.Debug("Discarding result for completed Q2 request", "clientID", s.clientID, "requestID", res.RequestID)
+			continue
+		}
+		if err := s.validateQ2Request(res.RequestID); err != nil {
+			return err
+		}
+		if err := s.sendQ2Result(res); err != nil {
+			return err
+		}
+		s.q2ObservedRequests[res.RequestID] = struct{}{}
+		s.q2CompletedRequests[res.RequestID] = struct{}{}
+	}
+	return s.completeQ2IfReady()
+}
+
 func (s *clientSession) processQ2Manifest(d sessionDelivery) error {
 	manifest, err := inner.DeserializeQ2Manifest(&d.msg)
 	if err != nil {
@@ -289,8 +361,7 @@ func (s *clientSession) processQ2Manifest(d sessionDelivery) error {
 		"batchID", manifest.BatchID,
 		"requests", len(manifest.RequestIDs),
 	)
-	s.logQ2ManifestCompletion()
-	return nil
+	return s.completeQ2IfReady()
 }
 
 func sameStrings(first, second []string) bool {
@@ -310,19 +381,64 @@ func (s *clientSession) registerQ2Total(totalBatches uint64) error {
 		return err
 	}
 	slog.Info("Registered expected Q2 manifests", "clientID", s.clientID, "total", totalBatches)
-	s.logQ2ManifestCompletion()
+	return s.completeQ2IfReady()
+}
+
+func (s *clientSession) prepareQ2ExpectedRequests() (bool, error) {
+	if s.q2ExpectedRequests != nil {
+		return true, nil
+	}
+	if !s.q2ManifestBatches.totalKnown || uint64(len(s.q2Manifests)) != s.q2ManifestBatches.total {
+		return false, nil
+	}
+	expected := make(map[string]struct{})
+	for batchID := uint64(1); batchID <= s.q2ManifestBatches.total; batchID++ {
+		requestIDs, received := s.q2Manifests[batchID]
+		if !received {
+			return false, nil
+		}
+		for _, requestID := range requestIDs {
+			expected[requestID] = struct{}{}
+		}
+	}
+	for requestID := range s.q2ObservedRequests {
+		if _, found := expected[requestID]; !found {
+			return false, fmt.Errorf("delivered Q2 request_id %q is not present in any manifest", requestID)
+		}
+	}
+	s.q2ExpectedRequests = expected
+	return true, nil
+}
+
+func (s *clientSession) validateQ2Request(requestID string) error {
+	expectedKnown, err := s.prepareQ2ExpectedRequests()
+	if err != nil || !expectedKnown {
+		return err
+	}
+	if _, found := s.q2ExpectedRequests[requestID]; !found {
+		return fmt.Errorf("Q2 request_id %q is not present in any manifest", requestID)
+	}
 	return nil
 }
 
-func (s *clientSession) logQ2ManifestCompletion() {
-	if !s.q2ManifestBatches.finishIfReady() {
-		return
+func (s *clientSession) completeQ2IfReady() error {
+	expectedKnown, err := s.prepareQ2ExpectedRequests()
+	if err != nil || !expectedKnown {
+		return err
 	}
+	if s.q2QueryCompleted || len(s.q2CompletedRequests) != len(s.q2ExpectedRequests) {
+		return nil
+	}
+
+	s.q2QueryCompleted = true
+	s.completedCount++
 	slog.Info(
-		"All expected Q2 manifests received",
+		"All expected Q2 requests completed for client",
 		"clientID", s.clientID,
-		"total", s.q2ManifestBatches.total,
+		"batches", s.q2ManifestBatches.total,
+		"requests", len(s.q2ExpectedRequests),
 	)
+	return s.finishIfAllQueriesComplete()
 }
 
 func (s *clientSession) processQ5Delivery(d sessionDelivery) error {

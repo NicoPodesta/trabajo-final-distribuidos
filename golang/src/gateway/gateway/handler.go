@@ -184,9 +184,6 @@ func (h *ClientHandler) handleArticleBatch(session *clientSession, reader *exter
 func (h *ClientHandler) handleEndOfRecords(session *clientSession, clientID string, received int, abstractBatches, q1Batches, q2Batches uint64) error {
 	slog.Info("Received END_OF_RECORDS message from client", "clientID", clientID, "articles", received)
 
-	if err := h.sendQ2EOF(clientID, q2Batches); err != nil {
-		return err
-	}
 	if err := h.sendAbstractsEOF(clientID, abstractBatches); err != nil {
 		return err
 	}
