@@ -8,6 +8,7 @@ const (
 	MsgData MsgType = iota + 1
 	MsgEOF
 	MsgChunk
+	MsgManifest
 )
 
 type QueryID int

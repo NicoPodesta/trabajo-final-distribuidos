@@ -12,6 +12,7 @@ import (
 	"trabajo-final-distribuidos/common/eofcoordinator"
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
+	"trabajo-final-distribuidos/common/resultpublisher"
 	"trabajo-final-distribuidos/common/shutdown"
 )
 
@@ -30,11 +31,17 @@ type FilterConfig struct {
 }
 
 type Filter struct {
-	id              int
-	mu              sync.Mutex
-	coordinator     *eofcoordinator.EOFCoordinator
-	articlesQueue   middleware.Middleware
-	downloadsQueues []middleware.Middleware
+	id                int
+	mu                sync.Mutex
+	coordinator       *eofcoordinator.EOFCoordinator
+	articlesQueue     middleware.Middleware
+	downloadsQueues   []middleware.Middleware
+	manifestPublisher manifestPublisher
+}
+
+type manifestPublisher interface {
+	Publish(clientID string, msg middleware.Message) error
+	Close() error
 }
 
 func NewFilter(config FilterConfig) (*Filter, error) {
@@ -45,11 +52,12 @@ func NewFilter(config FilterConfig) (*Filter, error) {
 		return nil, fmt.Errorf("invalid Q2 filter identity, amount or prefetch")
 	}
 	settings := middleware.ConnSettings{Hostname: config.MOMHost, Port: config.MOMPort}
+	manifestPublisher := resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout)
 	articlesQueue, err := middleware.CreateQueueWithPrefetchAndRetry(articleSectionsQueueName, settings, config.Prefetch)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, manifestPublisher.Close())
 	}
-	filter := &Filter{id: config.FilterID, articlesQueue: articlesQueue}
+	filter := &Filter{id: config.FilterID, articlesQueue: articlesQueue, manifestPublisher: manifestPublisher}
 	for id := 0; id < config.FetcherAmount; id++ {
 		queueName := imageDownloadsQueueName
 		if config.FetcherAmount > 1 {
@@ -57,13 +65,13 @@ func NewFilter(config FilterConfig) (*Filter, error) {
 		}
 		queue, err := middleware.CreateConfirmedQueueWithRetry(queueName, settings, middleware.DefaultConfirmTimeout)
 		if err != nil {
-			return nil, errors.Join(err, filter.closeDownloads(), articlesQueue.Close())
+			return nil, errors.Join(err, filter.closeDownloads(), manifestPublisher.Close(), articlesQueue.Close())
 		}
 		filter.downloadsQueues = append(filter.downloadsQueues, queue)
 	}
 	coordinator, err := eofcoordinator.New("q2_filter_control", config.FilterID, config.FilterAmount, settings)
 	if err != nil {
-		return nil, errors.Join(err, filter.closeDownloads(), articlesQueue.Close())
+		return nil, errors.Join(err, filter.closeDownloads(), manifestPublisher.Close(), articlesQueue.Close())
 	}
 	filter.coordinator = coordinator
 	return filter, nil
@@ -79,7 +87,7 @@ func (filter *Filter) closeDownloads() error {
 
 func (filter *Filter) Run() (runErr error) {
 	defer func() {
-		runErr = errors.Join(runErr, filter.coordinator.Close(), filter.closeDownloads(), filter.articlesQueue.Close())
+		runErr = errors.Join(runErr, filter.coordinator.Close(), filter.closeDownloads(), filter.manifestPublisher.Close(), filter.articlesQueue.Close())
 	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	shutdown.OnSignal(cancel)

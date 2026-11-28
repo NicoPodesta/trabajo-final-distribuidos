@@ -21,6 +21,7 @@ type sessionDelivery struct {
 	msg            middleware.Message
 	ack            func()
 	q1TotalBatches *uint64
+	q2TotalBatches *uint64
 	q5TotalBatches *uint64
 }
 
@@ -45,6 +46,8 @@ type clientSession struct {
 	q1TotalKnown       bool
 	q1QueryCompleted   bool
 	q1CompletedBatches map[uint64]struct{}
+	q2ManifestBatches  *batchTracker
+	q2Manifests        map[uint64][]string
 	q5Batches          *batchTracker
 	ackChan            chan struct{}
 
@@ -80,6 +83,8 @@ func newClientSession(
 		expectedEOFs:       expectedEOFs,
 		receivedEOFs:       make(map[inner.QueryID]int),
 		q1CompletedBatches: make(map[uint64]struct{}),
+		q2ManifestBatches:  newBatchTracker("Q2 manifest"),
+		q2Manifests:        make(map[uint64][]string),
 		q5Batches:          newBatchTracker("Q5"),
 		ackChan:            make(chan struct{}, 1),
 		notifyCh:           make(chan struct{}, 1),
@@ -104,6 +109,10 @@ func (s *clientSession) enqueue(d sessionDelivery) bool {
 
 func (s *clientSession) enqueueQ1Total(totalBatches uint64) bool {
 	return s.enqueue(sessionDelivery{q1TotalBatches: &totalBatches})
+}
+
+func (s *clientSession) enqueueQ2Total(totalBatches uint64) bool {
+	return s.enqueue(sessionDelivery{q2TotalBatches: &totalBatches})
 }
 
 func (s *clientSession) enqueueQ5Total(totalBatches uint64) bool {
@@ -158,7 +167,7 @@ func (s *clientSession) runSender(onClose func(clientID string)) {
 
 			if err := s.processSessionDelivery(d); err != nil {
 				if d.header == nil {
-					slog.Error("While registering Q1 total batches", "clientID", s.clientID, "err", err)
+					slog.Error("While registering expected batches", "clientID", s.clientID, "err", err)
 				} else {
 					slog.Error("While sending result to client", "clientID", s.clientID, "queryID", d.header.QueryID, "err", err)
 				}
@@ -183,6 +192,12 @@ func (s *clientSession) processSessionDelivery(d sessionDelivery) error {
 		}
 		return s.registerQ1Total(*d.q1TotalBatches)
 	}
+	if d.q2TotalBatches != nil {
+		if d.header != nil {
+			return errors.New("session delivery cannot contain both a result and Q2 total")
+		}
+		return s.registerQ2Total(*d.q2TotalBatches)
+	}
 	if d.q5TotalBatches != nil {
 		if d.header != nil {
 			return errors.New("session delivery cannot contain both a result and Q5 total")
@@ -196,6 +211,9 @@ func (s *clientSession) processSessionDelivery(d sessionDelivery) error {
 }
 
 func (s *clientSession) processDelivery(d sessionDelivery) error {
+	if d.header.QueryID == inner.Q2 && d.header.Type == inner.MsgManifest {
+		return s.processQ2Manifest(d)
+	}
 	if d.header.QueryID == inner.Q1 {
 		switch d.header.Type {
 		case inner.MsgData:
@@ -245,6 +263,66 @@ func (s *clientSession) processDelivery(d sessionDelivery) error {
 	}
 	s.q1CompletedBatches[d.header.BatchID] = struct{}{}
 	return s.completeQ1IfReady()
+}
+
+func (s *clientSession) processQ2Manifest(d sessionDelivery) error {
+	manifest, err := inner.DeserializeQ2Manifest(&d.msg)
+	if err != nil {
+		return err
+	}
+	if err := s.q2ManifestBatches.validate(manifest.BatchID); err != nil {
+		return err
+	}
+	if requestIDs, received := s.q2Manifests[manifest.BatchID]; received {
+		if !sameStrings(requestIDs, manifest.RequestIDs) {
+			return fmt.Errorf("contradictory Q2 manifest for batch_id %d", manifest.BatchID)
+		}
+		slog.Debug("Discarding duplicate Q2 manifest", "clientID", s.clientID, "batchID", manifest.BatchID)
+		return nil
+	}
+
+	s.q2Manifests[manifest.BatchID] = append([]string{}, manifest.RequestIDs...)
+	s.q2ManifestBatches.add(manifest.BatchID)
+	slog.Debug(
+		"Registered Q2 manifest",
+		"clientID", s.clientID,
+		"batchID", manifest.BatchID,
+		"requests", len(manifest.RequestIDs),
+	)
+	s.logQ2ManifestCompletion()
+	return nil
+}
+
+func sameStrings(first, second []string) bool {
+	if len(first) != len(second) {
+		return false
+	}
+	for i := range first {
+		if first[i] != second[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *clientSession) registerQ2Total(totalBatches uint64) error {
+	if err := s.q2ManifestBatches.setTotal(totalBatches); err != nil {
+		return err
+	}
+	slog.Info("Registered expected Q2 manifests", "clientID", s.clientID, "total", totalBatches)
+	s.logQ2ManifestCompletion()
+	return nil
+}
+
+func (s *clientSession) logQ2ManifestCompletion() {
+	if !s.q2ManifestBatches.finishIfReady() {
+		return
+	}
+	slog.Info(
+		"All expected Q2 manifests received",
+		"clientID", s.clientID,
+		"total", s.q2ManifestBatches.total,
+	)
 }
 
 func (s *clientSession) processQ5Delivery(d sessionDelivery) error {

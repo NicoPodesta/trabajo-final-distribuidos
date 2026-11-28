@@ -34,6 +34,18 @@ func (filter *Filter) publishImageDownload(clientID, requestID string, article i
 	return nil
 }
 
+func (filter *Filter) publishManifest(clientID string, batchID uint64, requestIDs []string) error {
+	msg, err := inner.SerializeQ2Manifest(clientID, batchID, requestIDs)
+	if err != nil {
+		return err
+	}
+	if err := filter.manifestPublisher.Publish(clientID, *msg); err != nil {
+		return fmt.Errorf("publishing Q2 manifest for client %q, batch %d: %w", clientID, batchID, err)
+	}
+	slog.Debug("Published Q2 batch manifest", "clientID", clientID, "batchID", batchID, "requestIDs", len(requestIDs))
+	return nil
+}
+
 func (filter *Filter) publishEOF(clientID string) error {
 	filter.mu.Lock()
 	defer filter.mu.Unlock()

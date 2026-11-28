@@ -10,6 +10,7 @@ import (
 )
 
 func (filter *Filter) handleArticlesMessage(articleMsg *inner.Q2ArticlesMessage) error {
+	requestIDs := make([]string, 0)
 	for index, article := range articleMsg.Records {
 		requestID := strconv.FormatUint(articleMsg.BatchID, 10) + ":" + strconv.Itoa(index)
 		if !matchesArticle(article) {
@@ -22,8 +23,9 @@ func (filter *Filter) handleArticlesMessage(articleMsg *inner.Q2ArticlesMessage)
 		if err := filter.publishImageDownload(articleMsg.ClientID, requestID, article); err != nil {
 			return err
 		}
+		requestIDs = append(requestIDs, requestID)
 	}
-	return nil
+	return filter.publishManifest(articleMsg.ClientID, articleMsg.BatchID, requestIDs)
 }
 
 func matchesArticle(article inner.Q2ArticleItem) bool {
