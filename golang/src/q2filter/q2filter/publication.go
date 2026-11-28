@@ -2,10 +2,19 @@ package q2filter
 
 import (
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 )
+
+func imageDownloadShard(clientID, requestID string, amount int) int {
+	hasher := fnv.New32a()
+	_, _ = hasher.Write([]byte(clientID))
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.Write([]byte(requestID))
+	return int(hasher.Sum32() % uint32(amount))
+}
 
 func (filter *Filter) publishImageDownload(clientID, requestID string, article inner.Q2ArticleItem) error {
 	msg, err := inner.SerializeImageDownload(clientID, inner.ImageDownloadRequest{
@@ -17,11 +26,10 @@ func (filter *Filter) publishImageDownload(clientID, requestID string, article i
 	if err != nil {
 		return err
 	}
-	fetcherID := filter.nextFetcher
+	fetcherID := imageDownloadShard(clientID, requestID, len(filter.downloadsQueues))
 	if err := filter.downloadsQueues[fetcherID].Send(*msg); err != nil {
 		return fmt.Errorf("publishing image download for client %q, article %q: %w", clientID, article.Url, err)
 	}
-	filter.nextFetcher = (fetcherID + 1) % len(filter.downloadsQueues)
 	slog.Debug("Published image download request", "clientID", clientID, "requestID", requestID, "url", article.Url, "fetcherID", fetcherID)
 	return nil
 }

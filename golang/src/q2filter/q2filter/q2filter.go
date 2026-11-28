@@ -35,7 +35,6 @@ type Filter struct {
 	coordinator     *eofcoordinator.EOFCoordinator
 	articlesQueue   middleware.Middleware
 	downloadsQueues []middleware.Middleware
-	nextFetcher     int
 }
 
 func NewFilter(config FilterConfig) (*Filter, error) {
@@ -50,7 +49,7 @@ func NewFilter(config FilterConfig) (*Filter, error) {
 	if err != nil {
 		return nil, err
 	}
-	filter := &Filter{id: config.FilterID, articlesQueue: articlesQueue, nextFetcher: config.FilterID % config.FetcherAmount}
+	filter := &Filter{id: config.FilterID, articlesQueue: articlesQueue}
 	for id := 0; id < config.FetcherAmount; id++ {
 		queueName := imageDownloadsQueueName
 		if config.FetcherAmount > 1 {
