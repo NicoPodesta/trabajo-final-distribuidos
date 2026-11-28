@@ -22,6 +22,7 @@ type ClientHandler struct {
 	articleSectionsQueue middleware.Middleware
 	abstractsQueue       middleware.Middleware
 	controlExchange      middleware.Middleware
+	sessions             *openSessions
 	batchReadTimeout     time.Duration
 }
 
@@ -32,6 +33,7 @@ func NewClientHandler(
 	articleSectionsQueue middleware.Middleware,
 	abstractsQueue middleware.Middleware,
 	controlExchange middleware.Middleware,
+	sessions *openSessions,
 	batchReadTimeout time.Duration,
 ) *ClientHandler {
 	return &ClientHandler{
@@ -41,6 +43,7 @@ func NewClientHandler(
 		articleSectionsQueue: articleSectionsQueue,
 		abstractsQueue:       abstractsQueue,
 		controlExchange:      controlExchange,
+		sessions:             sessions,
 		batchReadTimeout:     batchReadTimeout,
 	}
 }
@@ -54,11 +57,20 @@ func (h *ClientHandler) Handle(conn net.Conn, shutdownChannel <-chan struct{}) {
 	}
 
 	clientID := fmt.Sprintf("%s_%s", h.gatewayID, uuid.NewString())
+	if err := h.sessions.opened(clientID); err != nil {
+		slog.Error("While recording the open session", "clientID", clientID, "err", err)
+		return
+	}
 	session := h.sessionManager.CreateSession(clientID, conn)
 	defer func() {
 		h.sessionManager.Unregister(clientID)
 		session.finish()
-		h.publishControl(clientID, session.completed.Load())
+		if !h.publishControl(clientID, session.completed.Load()) {
+			return
+		}
+		if err := h.sessions.closed(clientID); err != nil {
+			slog.Error("While recording the closed session", "clientID", clientID, "err", err)
+		}
 	}()
 
 	slog.Info("Client registered", "clientID", clientID)
@@ -252,5 +264,8 @@ func (h *ClientHandler) Close() {
 	}
 	if h.controlExchange != nil {
 		_ = h.controlExchange.Close()
+	}
+	if h.sessions != nil {
+		_ = h.sessions.close()
 	}
 }

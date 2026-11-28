@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -26,6 +27,7 @@ const (
 
 type GatewayConfig struct {
 	ID                     string
+	DataDir                string
 	ServerHost             string
 	ServerPort             string
 	MOMHost                string
@@ -111,13 +113,23 @@ func NewGateway(config GatewayConfig) (gw *Gateway, err error) {
 		return nil, err
 	}
 
+	sessions, err := openSessionsFile(filepath.Join(config.DataDir, "sessions.log"))
+	if err != nil {
+		_ = controlExchange.Close()
+		return nil, err
+	}
+
 	sessionManager := NewSessionManager(
 		config.ExpectedQueries,
 		config.ExpectedEOFs,
 		config.ClientWriteTimeout,
 		config.ClientAckTimeout,
 	)
-	handler := NewClientHandler(config.ID, sessionManager, articleDatesQ, articleSectionsQ, abstractsQ, controlExchange, config.ClientBatchReadTimeout)
+	handler := NewClientHandler(config.ID, sessionManager, articleDatesQ, articleSectionsQ, abstractsQ, controlExchange, sessions, config.ClientBatchReadTimeout)
+	if err := handler.abortLeftOpenSessions(); err != nil {
+		handler.Close()
+		return nil, err
+	}
 	collector := NewResultCollector(config.ID, resultsQ, sessionManager)
 
 	gw = &Gateway{

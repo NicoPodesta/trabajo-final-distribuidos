@@ -18,6 +18,11 @@ func loadConfig() (gateway.GatewayConfig, error) {
 		return gateway.GatewayConfig{}, err
 	}
 
+	dataDir, err := config.RequiredString("DATA_DIR")
+	if err != nil {
+		return gateway.GatewayConfig{}, err
+	}
+
 	serverHost, err := config.RequiredString("SERVER_HOST")
 	if err != nil {
 		return gateway.GatewayConfig{}, err
@@ -92,6 +97,7 @@ func loadConfig() (gateway.GatewayConfig, error) {
 		ID:                     id,
 		ServerHost:             serverHost,
 		ServerPort:             serverPort,
+		DataDir:                dataDir,
 		MOMHost:                momHost,
 		MOMPort:                momPort,
 		ExpectedQueries:        expectedQueries,
