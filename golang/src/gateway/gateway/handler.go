@@ -21,6 +21,7 @@ type ClientHandler struct {
 	articleDatesQueue    middleware.Middleware
 	articleSectionsQueue middleware.Middleware
 	abstractsQueue       middleware.Middleware
+	controlExchange      middleware.Middleware
 	batchReadTimeout     time.Duration
 }
 
@@ -30,6 +31,7 @@ func NewClientHandler(
 	articleDatesQueue middleware.Middleware,
 	articleSectionsQueue middleware.Middleware,
 	abstractsQueue middleware.Middleware,
+	controlExchange middleware.Middleware,
 	batchReadTimeout time.Duration,
 ) *ClientHandler {
 	return &ClientHandler{
@@ -38,6 +40,7 @@ func NewClientHandler(
 		articleDatesQueue:    articleDatesQueue,
 		articleSectionsQueue: articleSectionsQueue,
 		abstractsQueue:       abstractsQueue,
+		controlExchange:      controlExchange,
 		batchReadTimeout:     batchReadTimeout,
 	}
 }
@@ -55,6 +58,7 @@ func (h *ClientHandler) Handle(conn net.Conn, shutdownChannel <-chan struct{}) {
 	defer func() {
 		h.sessionManager.Unregister(clientID)
 		session.finish()
+		h.publishControl(clientID, session.completed.Load())
 	}()
 
 	slog.Info("Client registered", "clientID", clientID)
@@ -253,5 +257,8 @@ func (h *ClientHandler) Close() {
 	}
 	if h.abstractsQueue != nil {
 		_ = h.abstractsQueue.Close()
+	}
+	if h.controlExchange != nil {
+		_ = h.controlExchange.Close()
 	}
 }

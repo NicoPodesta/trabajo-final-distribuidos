@@ -106,13 +106,18 @@ func NewGateway(config GatewayConfig) (gw *Gateway, err error) {
 		return nil, err
 	}
 
+	controlExchange, err := middleware.CreateConfirmedExchangeMiddleware(inner.ControlExchange, []string{inner.ControlRoutingKey}, settings, middleware.DefaultConfirmTimeout)
+	if err != nil {
+		return nil, err
+	}
+
 	sessionManager := NewSessionManager(
 		config.ExpectedQueries,
 		config.ExpectedEOFs,
 		config.ClientWriteTimeout,
 		config.ClientAckTimeout,
 	)
-	handler := NewClientHandler(config.ID, sessionManager, articleDatesQ, articleSectionsQ, abstractsQ, config.ClientBatchReadTimeout)
+	handler := NewClientHandler(config.ID, sessionManager, articleDatesQ, articleSectionsQ, abstractsQ, controlExchange, config.ClientBatchReadTimeout)
 	collector := NewResultCollector(config.ID, resultsQ, sessionManager)
 
 	gw = &Gateway{

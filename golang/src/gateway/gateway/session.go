@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"trabajo-final-distribuidos/common/messageprotocol/external"
@@ -41,6 +42,7 @@ type clientSession struct {
 	receivedEOFs        map[inner.QueryID]int
 	completedCount      int
 	outboundEOFSent     bool
+	completed           atomic.Bool
 	q2EOFs              map[int]bool
 	q1TotalBatches      uint64
 	q1TotalKnown        bool
@@ -564,7 +566,9 @@ func (s *clientSession) finishIfAllQueriesComplete() error {
 		return errors.New("client session closed before inbound EndOfRecords was acked")
 	}
 
+	s.completed.Store(true)
 	if err := s.sendEndOfRecords(); err != nil {
+		s.completed.Store(false)
 		return err
 	}
 	s.finish()
