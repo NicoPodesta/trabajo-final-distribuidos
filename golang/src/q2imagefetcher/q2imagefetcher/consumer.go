@@ -9,7 +9,7 @@ import (
 
 func (f *Fetcher) Run(ctx context.Context) (err error) {
 	defer func() {
-		err = errors.Join(err, f.downloadsQueue.Close(), f.publisher.Close())
+		err = errors.Join(err, f.downloadsQueue.Close(), f.publisher.Close(), f.outputStore.Close())
 	}()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

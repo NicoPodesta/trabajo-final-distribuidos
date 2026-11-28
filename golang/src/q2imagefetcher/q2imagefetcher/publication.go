@@ -49,7 +49,14 @@ func (f *Fetcher) publishImages(ctx context.Context, cancel context.CancelCauseF
 		var err error
 		switch event.kind {
 		case requestReceived:
-			if state.completed[event.job.imageID] {
+			key := requestKey{clientID: event.job.clientID, requestID: event.job.imageID}
+			if state.completed[event.job.imageID] || f.outputConfirmed(key) {
+				state.completed[event.job.imageID] = true
+				completePath, partialPath := imageCachePaths(f.imagesDir, key.clientID, key.requestID)
+				if err := errors.Join(removeImageFile(completePath), removeImageFile(partialPath)); err != nil {
+					slog.Warn("Failed to remove confirmed Q2 image cache", "clientID", key.clientID,
+						"imageID", key.requestID, "err", err)
+				}
 				event.receipt.ack()
 				continue
 			}
@@ -147,7 +154,12 @@ func (f *Fetcher) resolveImage(ctx context.Context, event pipelineEvent, state *
 		}
 		slog.Debug("Published complete image", "clientID", event.job.clientID, "imageID", event.job.imageID)
 	}
-	// Si la publicación terminó, una cancelación posterior permite este ACK
+	key := requestKey{clientID: event.job.clientID, requestID: event.job.imageID}
+	if err := f.confirmOutput(key); err != nil {
+		return fmt.Errorf("persisting confirmed Q2 output: %w", err)
+	}
+	// El WAL durable permite confirmar la entrada aunque se pierda la conexión
+	// antes de que RabbitMQ reciba este ACK.
 	for _, receipt := range pending.receipts {
 		receipt.ack()
 	}

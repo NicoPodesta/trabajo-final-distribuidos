@@ -71,7 +71,7 @@ func (f *Fetcher) receiveRequests(ctx context.Context, cancel context.CancelCaus
 			}
 			if !seen {
 				seenRequests[key] = event.job.request
-				startDownload = true
+				startDownload = !f.outputConfirmed(key)
 			}
 		}
 		event.receipt = requestReceipt{ack: ack, nack: nack}
