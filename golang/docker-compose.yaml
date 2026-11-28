@@ -186,6 +186,12 @@ services:
     - q1_filter_0
     - q1_filter_1
     - q1_filter_2
+    - q2_filter_0
+    - q2_filter_1
+    - q2_filter_2
+    - q2_image_fetcher_0
+    - q2_image_fetcher_1
+    - q2_image_fetcher_2
     - q4_word_counter_0
     - q4_word_counter_1
     - q4_word_counter_2
@@ -205,7 +211,7 @@ services:
     - MONITOR_PORT=9091
     - HEALTH_PORT=9090
     - PEERS=1=monitor_1,2=monitor_2
-    - TARGETS=load_balancer_0,load_balancer_1,load_balancer_2,gateway_0,gateway_1,gateway_2,q1_filter_0,q1_filter_1,q1_filter_2,q4_word_counter_0,q4_word_counter_1,q4_word_counter_2,q4_top20_merger,tokenizer_0,tokenizer_1,tokenizer_2,q5_avg_partial_0,q5_avg_partial_1,q5_avg_partial_2,q5_avg_aggregator_0,q5_filter_0,q5_filter_1,q5_filter_2
+    - TARGETS=load_balancer_0,load_balancer_1,load_balancer_2,gateway_0,gateway_1,gateway_2,q1_filter_0,q1_filter_1,q1_filter_2,q2_filter_0,q2_filter_1,q2_filter_2,q2_image_fetcher_0,q2_image_fetcher_1,q2_image_fetcher_2,q4_word_counter_0,q4_word_counter_1,q4_word_counter_2,q4_top20_merger,tokenizer_0,tokenizer_1,tokenizer_2,q5_avg_partial_0,q5_avg_partial_1,q5_avg_partial_2,q5_avg_aggregator_0,q5_filter_0,q5_filter_1,q5_filter_2
     - LOG_LEVEL=info
     volumes:
     - /var/run/docker.sock:/var/run/docker.sock
@@ -225,6 +231,12 @@ services:
     - q1_filter_0
     - q1_filter_1
     - q1_filter_2
+    - q2_filter_0
+    - q2_filter_1
+    - q2_filter_2
+    - q2_image_fetcher_0
+    - q2_image_fetcher_1
+    - q2_image_fetcher_2
     - q4_word_counter_0
     - q4_word_counter_1
     - q4_word_counter_2
@@ -244,7 +256,7 @@ services:
     - MONITOR_PORT=9091
     - HEALTH_PORT=9090
     - PEERS=0=monitor_0,2=monitor_2
-    - TARGETS=load_balancer_0,load_balancer_1,load_balancer_2,gateway_0,gateway_1,gateway_2,q1_filter_0,q1_filter_1,q1_filter_2,q4_word_counter_0,q4_word_counter_1,q4_word_counter_2,q4_top20_merger,tokenizer_0,tokenizer_1,tokenizer_2,q5_avg_partial_0,q5_avg_partial_1,q5_avg_partial_2,q5_avg_aggregator_0,q5_filter_0,q5_filter_1,q5_filter_2
+    - TARGETS=load_balancer_0,load_balancer_1,load_balancer_2,gateway_0,gateway_1,gateway_2,q1_filter_0,q1_filter_1,q1_filter_2,q2_filter_0,q2_filter_1,q2_filter_2,q2_image_fetcher_0,q2_image_fetcher_1,q2_image_fetcher_2,q4_word_counter_0,q4_word_counter_1,q4_word_counter_2,q4_top20_merger,tokenizer_0,tokenizer_1,tokenizer_2,q5_avg_partial_0,q5_avg_partial_1,q5_avg_partial_2,q5_avg_aggregator_0,q5_filter_0,q5_filter_1,q5_filter_2
     - LOG_LEVEL=info
     volumes:
     - /var/run/docker.sock:/var/run/docker.sock
@@ -264,6 +276,12 @@ services:
     - q1_filter_0
     - q1_filter_1
     - q1_filter_2
+    - q2_filter_0
+    - q2_filter_1
+    - q2_filter_2
+    - q2_image_fetcher_0
+    - q2_image_fetcher_1
+    - q2_image_fetcher_2
     - q4_word_counter_0
     - q4_word_counter_1
     - q4_word_counter_2
@@ -283,7 +301,7 @@ services:
     - MONITOR_PORT=9091
     - HEALTH_PORT=9090
     - PEERS=0=monitor_0,1=monitor_1
-    - TARGETS=load_balancer_0,load_balancer_1,load_balancer_2,gateway_0,gateway_1,gateway_2,q1_filter_0,q1_filter_1,q1_filter_2,q4_word_counter_0,q4_word_counter_1,q4_word_counter_2,q4_top20_merger,tokenizer_0,tokenizer_1,tokenizer_2,q5_avg_partial_0,q5_avg_partial_1,q5_avg_partial_2,q5_avg_aggregator_0,q5_filter_0,q5_filter_1,q5_filter_2
+    - TARGETS=load_balancer_0,load_balancer_1,load_balancer_2,gateway_0,gateway_1,gateway_2,q1_filter_0,q1_filter_1,q1_filter_2,q2_filter_0,q2_filter_1,q2_filter_2,q2_image_fetcher_0,q2_image_fetcher_1,q2_image_fetcher_2,q4_word_counter_0,q4_word_counter_1,q4_word_counter_2,q4_top20_merger,tokenizer_0,tokenizer_1,tokenizer_2,q5_avg_partial_0,q5_avg_partial_1,q5_avg_partial_2,q5_avg_aggregator_0,q5_filter_0,q5_filter_1,q5_filter_2
     - LOG_LEVEL=info
     volumes:
     - /var/run/docker.sock:/var/run/docker.sock
