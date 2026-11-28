@@ -1,9 +1,11 @@
 package q5filter
 
 import (
+	"fmt"
 	"log/slog"
 	"sync"
 
+	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/resultpublisher"
@@ -24,6 +26,8 @@ type FilterConfig struct {
 }
 
 type Filter struct {
+	settings            middleware.ConnSettings
+	filterID            int
 	recentArticlesQueue middleware.Middleware
 	averageExchange     middleware.Middleware
 	resultsPublisher    *resultpublisher.Publisher
@@ -55,6 +59,8 @@ func NewFilter(config FilterConfig, markError func(error)) (*Filter, error) {
 	}
 
 	return &Filter{
+		settings:            settings,
+		filterID:            config.FilterID,
 		recentArticlesQueue: recentArticlesQueue,
 		averageExchange:     averageExchange,
 		resultsPublisher:    resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout),
@@ -90,6 +96,16 @@ func (filter *Filter) Run() error {
 		return err
 	}
 
+	controlListener, err := control.Start(filter.settings, fmt.Sprintf("q5_filter_%d", filter.filterID), filter.forget, filter.markError)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := controlListener.Close(); err != nil {
+			slog.Error("While closing control listener", "err", err)
+		}
+	}()
+
 	shutdown.OnSignal(func() {
 		_ = filter.recentArticlesQueue.StopConsuming()
 		_ = filter.averageExchange.StopConsuming()
@@ -111,7 +127,7 @@ func (filter *Filter) Run() error {
 	}()
 
 	slog.Info("Consuming recent articles from RabbitMQ...", "queue", recentArticlesQueueName)
-	err := filter.recentArticlesQueue.StartConsuming(func(msg middleware.Message, ack func(), nack func()) {
+	err = filter.recentArticlesQueue.StartConsuming(func(msg middleware.Message, ack func(), nack func()) {
 		if err := filter.handleRecentArticles(msg); err != nil {
 			filter.markError(err)
 			return

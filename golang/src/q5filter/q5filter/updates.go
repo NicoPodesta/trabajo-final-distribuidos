@@ -64,3 +64,11 @@ func (filter *Filter) drain(clientID string, state *clientState, log *wal.Log) e
 	slog.Info("Published retained batches", "clientID", clientID, "average", state.average, "total", state.total, "selected", state.selected)
 	return nil
 }
+
+func (filter *Filter) forget(clientID string) error {
+	filter.mu.Lock()
+	defer filter.mu.Unlock()
+
+	delete(filter.clients, clientID)
+	return filter.store.Remove(clientID)
+}
