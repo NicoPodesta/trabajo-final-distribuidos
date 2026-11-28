@@ -122,3 +122,11 @@ func syncDir(path string) error {
 	err = dir.Sync()
 	return errors.Join(err, dir.Close())
 }
+
+func OpenFile(path string, replay func(Record) error) (*Log, error) {
+	return openLog(path, path, replay)
+}
+
+func SyncDir(path string) error {
+	return syncDir(path)
+}
