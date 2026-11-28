@@ -66,7 +66,7 @@ func NewFetcher(config FetcherConfig) (*Fetcher, error) {
 		id:                 config.FetcherID,
 		queueName:          queueName,
 		downloadsQueue:     queue,
-		publisher:          resultpublisher.New(settings),
+		publisher:          resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout),
 		chunkSize:          config.ChunkSize,
 		maxPendingRequests: config.MaxPendingRequests,
 		downloadWorkers:    config.DownloadWorkers,

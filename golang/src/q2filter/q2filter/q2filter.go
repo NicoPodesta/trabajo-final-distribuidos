@@ -55,7 +55,7 @@ func NewFilter(config FilterConfig) (*Filter, error) {
 		if config.FetcherAmount > 1 {
 			queueName = fmt.Sprintf("%s_%d", imageDownloadsQueueName, id)
 		}
-		queue, err := middleware.CreateQueueWithRetry(queueName, settings)
+		queue, err := middleware.CreateConfirmedQueueWithRetry(queueName, settings, middleware.DefaultConfirmTimeout)
 		if err != nil {
 			return nil, errors.Join(err, filter.closeDownloads(), articlesQueue.Close())
 		}
