@@ -120,7 +120,10 @@ services:
     - Q1_FILTER_AMOUNT=3
     - Q3_JOIN_AMOUNT=3
     - Q5_FILTER_AMOUNT=3
+    - DATA_DIR=/data
     - HEALTH_PORT=9090
+    volumes:
+    - gateway_0_data:/data
 
   gateway_1:
     build:
@@ -140,7 +143,10 @@ services:
     - Q1_FILTER_AMOUNT=3
     - Q3_JOIN_AMOUNT=3
     - Q5_FILTER_AMOUNT=3
+    - DATA_DIR=/data
     - HEALTH_PORT=9090
+    volumes:
+    - gateway_1_data:/data
 
   gateway_2:
     build:
@@ -160,7 +166,10 @@ services:
     - Q1_FILTER_AMOUNT=3
     - Q3_JOIN_AMOUNT=3
     - Q5_FILTER_AMOUNT=3
+    - DATA_DIR=/data
     - HEALTH_PORT=9090
+    volumes:
+    - gateway_2_data:/data
 
   monitor_0:
     build:
@@ -781,6 +790,9 @@ services:
     ports:
     - 15672:15672
 volumes:
+  gateway_0_data:
+  gateway_1_data:
+  gateway_2_data:
   q5_avg_partial_0_data:
   q5_avg_partial_1_data:
   q5_avg_partial_2_data:

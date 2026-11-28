@@ -131,6 +131,7 @@ YAML
 
 gateway() {
   local id=$1
+  data_volumes+=("gateway_${id}_data")
   cat <<YAML
   gateway_${id}:
     build:
@@ -150,7 +151,10 @@ gateway() {
     - Q1_FILTER_AMOUNT=${q1_filter_count}
     - Q3_JOIN_AMOUNT=${q3_join_count}
     - Q5_FILTER_AMOUNT=${q5_filter_count}
+    - DATA_DIR=/data
     - HEALTH_PORT=9090
+    volumes:
+    - gateway_${id}_data:/data
 
 YAML
 }
