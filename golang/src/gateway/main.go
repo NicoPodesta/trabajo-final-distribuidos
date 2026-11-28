@@ -56,14 +56,6 @@ func loadConfig() (gateway.GatewayConfig, error) {
 		return gateway.GatewayConfig{}, fmt.Errorf("Q3_JOIN_AMOUNT must be positive")
 	}
 
-	q2FetcherAmount, err := config.OptionalInt("Q2_FETCHER_AMOUNT", 1)
-	if err != nil {
-		return gateway.GatewayConfig{}, err
-	}
-	if q2FetcherAmount < 1 {
-		return gateway.GatewayConfig{}, fmt.Errorf("Q2_FETCHER_AMOUNT must be positive")
-	}
-
 	resultsPrefetch, err := config.OptionalInt("RESULTS_PREFETCH", 100)
 	if err != nil {
 		return gateway.GatewayConfig{}, err
@@ -103,7 +95,7 @@ func loadConfig() (gateway.GatewayConfig, error) {
 		MOMHost:                momHost,
 		MOMPort:                momPort,
 		ExpectedQueries:        expectedQueries,
-		ExpectedEOFs:           map[inner.QueryID]int{inner.Q2: q2FetcherAmount, inner.Q3: q3JoinAmount, inner.Q5: q5FilterAmount},
+		ExpectedEOFs:           map[inner.QueryID]int{inner.Q3: q3JoinAmount, inner.Q5: q5FilterAmount},
 		ResultsPrefetch:        resultsPrefetch,
 		ClientWriteTimeout:     time.Duration(writeTimeoutSec) * time.Second,
 		ClientAckTimeout:       time.Duration(ackTimeoutSec) * time.Second,

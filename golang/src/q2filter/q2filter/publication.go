@@ -45,19 +45,3 @@ func (filter *Filter) publishManifest(clientID string, batchID uint64, requestID
 	slog.Debug("Published Q2 batch manifest", "clientID", clientID, "batchID", batchID, "requestIDs", len(requestIDs))
 	return nil
 }
-
-func (filter *Filter) publishEOF(clientID string) error {
-	filter.mu.Lock()
-	defer filter.mu.Unlock()
-	msg, err := inner.SerializeImageDownloadsProducerEOF(clientID, filter.id)
-	if err != nil {
-		return err
-	}
-	for fetcherID, queue := range filter.downloadsQueues {
-		if err := queue.Send(*msg); err != nil {
-			return fmt.Errorf("publishing image downloads EOF for client %q, fetcher %d: %w", clientID, fetcherID, err)
-		}
-	}
-	slog.Info("Published end of image download requests", "clientID", clientID, "filterID", filter.id)
-	return nil
-}

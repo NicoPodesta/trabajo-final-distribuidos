@@ -20,11 +20,10 @@ type Q2ArticleItem struct {
 }
 
 type Q2ArticlesMessage struct {
-	Type         MsgType         `json:"type"`
-	ClientID     string          `json:"client_id"`
-	BatchID      uint64          `json:"batch_id,omitempty"`
-	Records      []Q2ArticleItem `json:"records,omitempty"`
-	TotalBatches *uint64         `json:"total_batches,omitempty"`
+	Type     MsgType         `json:"type"`
+	ClientID string          `json:"client_id"`
+	BatchID  uint64          `json:"batch_id,omitempty"`
+	Records  []Q2ArticleItem `json:"records,omitempty"`
 }
 
 type Q2ManifestMessage struct {
@@ -34,23 +33,12 @@ type Q2ManifestMessage struct {
 
 type Q2ResultsMessage = ResultsMessage[result.Q2Result]
 
-func (m *Q2ArticlesMessage) IsEOF() bool {
-	return m.Type == MsgEOF
-}
-
 func NewQ2ArticlesMessage(clientID string, batchID uint64, records []Q2ArticleItem) *Q2ArticlesMessage {
 	return &Q2ArticlesMessage{
 		Type:     MsgData,
 		ClientID: clientID,
 		BatchID:  batchID,
 		Records:  records,
-	}
-}
-
-func NewQ2ArticlesEOF(clientID string) *Q2ArticlesMessage {
-	return &Q2ArticlesMessage{
-		Type:     MsgEOF,
-		ClientID: clientID,
 	}
 }
 
@@ -64,16 +52,6 @@ func (m *Q2ArticlesMessage) Serialize() (*middleware.Message, error) {
 
 func SerializeQ2Articles(clientID string, batchID uint64, records []Q2ArticleItem) (*middleware.Message, error) {
 	return NewQ2ArticlesMessage(clientID, batchID, records).Serialize()
-}
-
-func SerializeQ2ArticlesEOF(clientID string) (*middleware.Message, error) {
-	return NewQ2ArticlesEOF(clientID).Serialize()
-}
-
-func SerializeQ2ArticlesCountedEOF(clientID string, totalBatches uint64) (*middleware.Message, error) {
-	msg := NewQ2ArticlesEOF(clientID)
-	msg.TotalBatches = &totalBatches
-	return msg.Serialize()
 }
 
 func DeserializeQ2Articles(message *middleware.Message) (*Q2ArticlesMessage, error) {
@@ -111,8 +89,8 @@ func (m *Q2ManifestMessage) validate() error {
 	if m.BatchID == 0 {
 		return fmt.Errorf("Q2 manifest message requires batch_id greater than zero")
 	}
-	if m.FilterID != nil || m.FetcherID != nil {
-		return fmt.Errorf("Q2 manifest message must not include filter_id or fetcher_id")
+	if m.FilterID != nil {
+		return fmt.Errorf("Q2 manifest message must not include filter_id")
 	}
 	if m.RequestIDs == nil {
 		return fmt.Errorf("Q2 manifest message requires request_ids")
@@ -182,29 +160,21 @@ func DeserializeQ2Manifest(message *middleware.Message) (*Q2ManifestMessage, err
 	return &msg, nil
 }
 
-
 // Results
 
 func NewQ2ResultsMessage(clientID string, records []result.Q2Result) *Q2ResultsMessage {
-	return NewResultsMessage(Q2, clientID, records)
-}
-
-func NewQ2ResultsEOF(clientID string) *Q2ResultsMessage {
-	return NewResultsEOF[result.Q2Result](Q2, clientID)
+	return &Q2ResultsMessage{
+		ResultHeader: ResultHeader{
+			Type:     MsgData,
+			ClientID: clientID,
+			QueryID:  Q2,
+		},
+		Records: records,
+	}
 }
 
 func SerializeQ2Results(clientID string, records []result.Q2Result) (*middleware.Message, error) {
 	return NewQ2ResultsMessage(clientID, records).Serialize()
-}
-
-func SerializeQ2ResultsEOF(clientID string) (*middleware.Message, error) {
-	return NewQ2ResultsEOF(clientID).Serialize()
-}
-
-func SerializeQ2ResultsFetcherEOF(clientID string, fetcherID int) (*middleware.Message, error) {
-	msg := NewQ2ResultsEOF(clientID)
-	msg.FetcherID = &fetcherID
-	return msg.Serialize()
 }
 
 func DeserializeQ2Results(message *middleware.Message) (*Q2ResultsMessage, error) {
