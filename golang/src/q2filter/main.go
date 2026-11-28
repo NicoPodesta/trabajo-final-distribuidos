@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"trabajo-final-distribuidos/common/config"
+	"trabajo-final-distribuidos/common/healthcheck"
 	"trabajo-final-distribuidos/common/logger"
 	"trabajo-final-distribuidos/q2filter/q2filter"
 )
@@ -55,6 +56,12 @@ func run() int {
 		slog.Error("While initializing Q2 filter", "err", err)
 		return 1
 	}
+	healthSrv, err := healthcheck.StartFromEnv()
+	if err != nil {
+		slog.Error("While starting Q2 filter healthcheck server", "err", err)
+		return 1
+	}
+	defer healthSrv.CloseAndLog()
 	if err := worker.Run(); err != nil {
 		slog.Error("Q2 filter stopped with error", "err", err)
 		return 1

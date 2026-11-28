@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"trabajo-final-distribuidos/common/config"
+	"trabajo-final-distribuidos/common/healthcheck"
 	"trabajo-final-distribuidos/common/logger"
 	"trabajo-final-distribuidos/common/result"
 	"trabajo-final-distribuidos/q2imagefetcher/q2imagefetcher"
@@ -78,6 +79,12 @@ func run() int {
 		slog.Error("While initializing Image Fetcher", "err", err)
 		return 1
 	}
+	healthSrv, err := healthcheck.StartFromEnv()
+	if err != nil {
+		slog.Error("While starting Q2 image fetcher healthcheck server", "err", err)
+		return 1
+	}
+	defer healthSrv.CloseAndLog()
 	if err := worker.Run(ctx); err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("Image Fetcher interrupted", "err", err)
