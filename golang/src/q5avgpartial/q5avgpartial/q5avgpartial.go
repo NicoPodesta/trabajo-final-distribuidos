@@ -3,6 +3,7 @@ package q5avgpartial
 import (
 	"fmt"
 	"log/slog"
+	"time"
 
 	"trabajo-final-distribuidos/common/batchshard"
 	"trabajo-final-distribuidos/common/control"
@@ -23,6 +24,7 @@ type AvgPartialConfig struct {
 	AvgPartialAmount int
 	DataDir          string
 	Prefetch         int
+	TombstoneTTL     time.Duration
 }
 
 type AvgPartial struct {
@@ -66,7 +68,7 @@ func NewAvgPartial(config AvgPartialConfig, markError func(error)) (partial *Avg
 		clients:               make(map[string]*clientState),
 		markError:             markError,
 	}
-	partial.stage, err = walstage.Open(config.DataDir, "q5 avg partial", walstage.Handlers[update, totals]{
+	partial.stage, err = walstage.Open(config.DataDir, "q5 avg partial", config.TombstoneTTL, walstage.Handlers[update, totals]{
 		Decode:      partial.decode,
 		IsDuplicate: partial.isDuplicate,
 		Apply:       partial.apply,

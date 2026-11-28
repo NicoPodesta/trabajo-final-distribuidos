@@ -23,6 +23,13 @@ func (stage *Stage[U, R]) Recover() error {
 		return err
 	}
 	for _, clientID := range clientIDs {
+		if stage.tombstones.Has(clientID) {
+			slog.Info("Removing WAL of a finished client", "stage", stage.name, "clientID", clientID)
+			if err := stage.store.Remove(clientID); err != nil {
+				return err
+			}
+			continue
+		}
 		result, err := stage.replay(clientID)
 		if err != nil {
 			return err
@@ -62,6 +69,9 @@ func (stage *Stage[U, R]) finishRecovery(clientID string, result replayed[R]) er
 
 	switch {
 	case result.emitted:
+		if err := stage.tombstones.Add(clientID); err != nil {
+			return err
+		}
 		return stage.store.Remove(clientID)
 	case result.closed != nil:
 		return stage.emit(clientID, *result.closed)

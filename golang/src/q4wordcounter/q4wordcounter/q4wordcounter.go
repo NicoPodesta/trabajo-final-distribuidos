@@ -3,6 +3,7 @@ package q4wordcounter
 import (
 	"fmt"
 	"log/slog"
+	"time"
 
 	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/middleware"
@@ -16,11 +17,12 @@ const (
 )
 
 type WordCounterConfig struct {
-	MOMHost  string
-	MOMPort  int
-	ID       int
-	DataDir  string
-	Prefetch int
+	MOMHost      string
+	MOMPort      int
+	ID           int
+	DataDir      string
+	Prefetch     int
+	TombstoneTTL time.Duration
 }
 
 type WordCounter struct {
@@ -58,7 +60,7 @@ func NewWordCounter(config WordCounterConfig, markError func(error)) (*WordCount
 		clients:           make(map[string]*clientState),
 		markError:         markError,
 	}
-	counter.stage, err = walstage.Open(config.DataDir, "q4 word counter", walstage.Handlers[update, map[string]uint32]{
+	counter.stage, err = walstage.Open(config.DataDir, "q4 word counter", config.TombstoneTTL, walstage.Handlers[update, map[string]uint32]{
 		Decode:      counter.decode,
 		IsDuplicate: counter.isDuplicate,
 		Apply:       counter.apply,

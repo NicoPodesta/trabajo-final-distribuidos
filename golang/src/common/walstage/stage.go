@@ -1,16 +1,22 @@
 package walstage
 
 import (
+	"errors"
 	"log/slog"
+	"path/filepath"
 	"sync"
+	"time"
 
 	"trabajo-final-distribuidos/common/middleware"
+	"trabajo-final-distribuidos/common/tombstone"
 	"trabajo-final-distribuidos/common/wal"
 )
 
 const (
 	kindInput   byte = 1
 	kindEmitted byte = 2
+
+	tombstoneFileName = "tombstones.log"
 )
 
 type Update interface {
@@ -27,22 +33,28 @@ type Handlers[U Update, R any] struct {
 }
 
 type Stage[U Update, R any] struct {
-	mu       sync.Mutex
-	name     string
-	store    *wal.Store
-	handlers Handlers[U, R]
+	mu         sync.Mutex
+	name       string
+	store      *wal.Store
+	tombstones *tombstone.Set
+	handlers   Handlers[U, R]
 }
 
-func Open[U Update, R any](dataDir, name string, handlers Handlers[U, R]) (*Stage[U, R], error) {
+func Open[U Update, R any](dataDir, name string, tombstoneTTL time.Duration, handlers Handlers[U, R]) (*Stage[U, R], error) {
 	store, err := wal.Open(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	return &Stage[U, R]{name: name, store: store, handlers: handlers}, nil
+	tombstones, err := tombstone.Open(filepath.Join(dataDir, tombstoneFileName), tombstoneTTL)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	return &Stage[U, R]{name: name, store: store, tombstones: tombstones, handlers: handlers}, nil
 }
 
 func (stage *Stage[U, R]) Close() error {
-	return stage.store.Close()
+	return errors.Join(stage.store.Close(), stage.tombstones.Close())
 }
 
 func (stage *Stage[U, R]) Handle(msg middleware.Message) error {
@@ -52,6 +64,10 @@ func (stage *Stage[U, R]) Handle(msg middleware.Message) error {
 	received, err := stage.handlers.Decode(msg)
 	if err != nil {
 		slog.Error("Discarding invalid message", "stage", stage.name, "err", err)
+		return nil
+	}
+	if stage.tombstones.Has(received.Client()) {
+		slog.Debug("Discarding message of a finished client", "stage", stage.name, "clientID", received.Client())
 		return nil
 	}
 	if stage.handlers.IsDuplicate(received) {
@@ -78,6 +94,9 @@ func (stage *Stage[U, R]) Forget(clientID string) error {
 	stage.mu.Lock()
 	defer stage.mu.Unlock()
 
+	if err := stage.tombstones.Add(clientID); err != nil {
+		return err
+	}
 	stage.handlers.Discard(clientID)
 	return stage.store.Remove(clientID)
 }
@@ -92,6 +111,9 @@ func (stage *Stage[U, R]) emit(clientID string, result R) error {
 		return err
 	}
 	if err := log.Append(kindEmitted, 0, nil); err != nil {
+		return err
+	}
+	if err := stage.tombstones.Add(clientID); err != nil {
 		return err
 	}
 	return stage.store.Remove(clientID)

@@ -2,6 +2,7 @@ package q4top20merger
 
 import (
 	"log/slog"
+	"time"
 
 	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/middleware"
@@ -20,6 +21,7 @@ type TopMergerConfig struct {
 	MOMPort             int
 	Q4WordCounterAmount int
 	DataDir             string
+	TombstoneTTL        time.Duration
 }
 
 type TopMerger struct {
@@ -47,7 +49,7 @@ func NewTopMerger(config TopMergerConfig, markError func(error)) (*TopMerger, er
 		clients:           make(map[string]*clientState),
 		markError:         markError,
 	}
-	merger.stage, err = walstage.Open(config.DataDir, "q4 top merger", walstage.Handlers[update, []result.Q4Result]{
+	merger.stage, err = walstage.Open(config.DataDir, "q4 top merger", config.TombstoneTTL, walstage.Handlers[update, []result.Q4Result]{
 		Decode:      merger.decode,
 		IsDuplicate: merger.isDuplicate,
 		Apply:       merger.apply,

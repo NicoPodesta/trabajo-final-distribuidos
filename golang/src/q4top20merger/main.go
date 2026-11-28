@@ -31,11 +31,17 @@ func loadConfig() (q4top20merger.TopMergerConfig, error) {
 		return q4top20merger.TopMergerConfig{}, err
 	}
 
+	tombstoneTTL, err := config.RequiredDuration("TOMBSTONE_TTL")
+	if err != nil {
+		return q4top20merger.TopMergerConfig{}, err
+	}
+
 	return q4top20merger.TopMergerConfig{
 		MOMHost:             momHost,
 		MOMPort:             momPort,
 		Q4WordCounterAmount: wordCounterAmount,
 		DataDir:             dataDir,
+		TombstoneTTL:        tombstoneTTL,
 	}, nil
 }
 

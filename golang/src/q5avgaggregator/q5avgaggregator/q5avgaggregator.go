@@ -2,6 +2,7 @@ package q5avgaggregator
 
 import (
 	"log/slog"
+	"time"
 
 	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
@@ -20,6 +21,7 @@ type AvgAggregatorConfig struct {
 	Q5AvgPartialAmount int
 	Q5FilterAmount     int
 	DataDir            string
+	TombstoneTTL       time.Duration
 }
 
 type AvgAggregator struct {
@@ -61,7 +63,7 @@ func NewAvgAggregator(config AvgAggregatorConfig, markError func(error)) (*AvgAg
 		clients:          make(map[string]*clientState),
 		markError:        markError,
 	}
-	aggregator.stage, err = walstage.Open(config.DataDir, "q5 avg aggregator", walstage.Handlers[update, totals]{
+	aggregator.stage, err = walstage.Open(config.DataDir, "q5 avg aggregator", config.TombstoneTTL, walstage.Handlers[update, totals]{
 		Decode:      aggregator.decode,
 		IsDuplicate: aggregator.isDuplicate,
 		Apply:       aggregator.apply,
