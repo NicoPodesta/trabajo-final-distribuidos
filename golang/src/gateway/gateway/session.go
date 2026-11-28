@@ -43,7 +43,6 @@ type clientSession struct {
 	completedCount      int
 	outboundEOFSent     bool
 	completed           atomic.Bool
-	q2EOFs              map[int]bool
 	q1TotalBatches      uint64
 	q1TotalKnown        bool
 	q1QueryCompleted    bool
@@ -225,12 +224,12 @@ func (s *clientSession) processDelivery(d sessionDelivery) error {
 	if d.header.QueryID == inner.Q1 {
 		switch d.header.Type {
 		case inner.MsgData:
-			if d.header.BatchID == 0 || d.header.FilterID != nil || d.header.FetcherID != nil {
+			if d.header.BatchID == 0 || d.header.FilterID != nil {
 				return errors.New("Q1 data result requires batch_id and no worker identifiers")
 			}
 		case inner.MsgEOF:
-			if d.header.BatchID != 0 || d.header.FilterID == nil || d.header.FetcherID != nil || *d.header.FilterID < 0 {
-				return errors.New("Q1 EOF must contain a non-negative filter_id and no batch_id or fetcher_id")
+			if d.header.BatchID != 0 || d.header.FilterID == nil || *d.header.FilterID < 0 {
+				return errors.New("Q1 EOF must contain a non-negative filter_id and no batch_id")
 			}
 		default:
 			return fmt.Errorf("unexpected Q1 result type: %d", d.header.Type)
@@ -246,7 +245,7 @@ func (s *clientSession) processDelivery(d sessionDelivery) error {
 
 	if d.header.IsEOF() {
 		slog.Info("Results EOF received from workers for client", "clientID", s.clientID, "query", d.header.QueryID)
-		allDone, err := s.registerEOF(d.header.QueryID, d.header.FilterID, d.header.FetcherID)
+		allDone, err := s.registerEOF(d.header.QueryID, d.header.FilterID)
 		if err != nil {
 			return err
 		}
@@ -520,7 +519,7 @@ func (s *clientSession) markInboundEOFAcked() {
 	})
 }
 
-func (s *clientSession) registerEOF(queryID inner.QueryID, filterID, fetcherID *int) (bool, error) {
+func (s *clientSession) registerEOF(queryID inner.QueryID, filterID *int) (bool, error) {
 	if s.outboundEOFSent {
 		return true, nil
 	}
@@ -528,19 +527,6 @@ func (s *clientSession) registerEOF(queryID inner.QueryID, filterID, fetcherID *
 	if queryID == inner.Q1 {
 		return false, errors.New("Q1 completion does not use worker EOFs")
 	}
-	if queryID == inner.Q2 {
-		if fetcherID == nil || *fetcherID < 0 || *fetcherID >= s.eofsExpectedFor(inner.Q2) {
-			return false, fmt.Errorf("missing or invalid Q2 fetcher_id")
-		}
-		if s.q2EOFs[*fetcherID] {
-			return false, nil
-		}
-		if s.q2EOFs == nil {
-			s.q2EOFs = make(map[int]bool)
-		}
-		s.q2EOFs[*fetcherID] = true
-	}
-
 	s.receivedEOFs[queryID]++
 	if s.receivedEOFs[queryID] == s.eofsExpectedFor(queryID) {
 		s.completedCount++

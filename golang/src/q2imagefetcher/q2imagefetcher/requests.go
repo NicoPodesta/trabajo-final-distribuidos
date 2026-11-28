@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
@@ -30,50 +32,76 @@ type eventKind uint8
 
 const (
 	requestReceived eventKind = iota
-	eofReceived
 	downloadFinished
 )
 
 // Para enviar metadatos y la ruta del archivo temporal
 type pipelineEvent struct {
-	kind     eventKind
-	filterID int
-	job      downloadJob
-	receipt  requestReceipt
-	image    *DownloadedImage
-	err      error
+	kind    eventKind
+	job     downloadJob
+	receipt requestReceipt
+	image   *DownloadedImage
+	err     error
 }
 
-func (f *Fetcher) receiveRequests(ctx context.Context, cancel context.CancelCauseFunc, jobs chan<- downloadJob, events chan<- pipelineEvent) error {
-	seenRequests := make(map[requestKey]inner.ImageDownloadRequest)
+type requestRegistry struct {
+	mu       sync.Mutex
+	requests map[requestKey]inner.ImageDownloadRequest
+}
+
+func newRequestRegistry() *requestRegistry {
+	return &requestRegistry{requests: make(map[requestKey]inner.ImageDownloadRequest)}
+}
+
+func (r *requestRegistry) register(key requestKey, request inner.ImageDownloadRequest) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	previous, exists := r.requests[key]
+	if exists && previous != request {
+		return false, fmt.Errorf("conflicting Q2 image download request: client %q request %q", key.clientID, key.requestID)
+	}
+	if exists {
+		return false, nil
+	}
+	r.requests[key] = request
+	return true, nil
+}
+
+func (r *requestRegistry) complete(key requestKey) {
+	r.mu.Lock()
+	delete(r.requests, key)
+	r.mu.Unlock()
+}
+
+func (f *Fetcher) receiveRequests(ctx context.Context, cancel context.CancelCauseFunc, jobs chan<- downloadJob, events chan<- pipelineEvent, registry *requestRegistry) error {
 	var processingErr error
 	consumeErr := f.downloadsQueue.StartConsuming(func(msg middleware.Message, ack func(), nack func()) {
 		if ctx.Err() != nil {
 			nack()
 			return
 		}
-		event, err := f.readRequest(msg)
+		event, legacyEOF, err := f.readRequest(msg)
 		if err != nil {
 			processingErr = err
 			cancel(err)
 			nack()
 			return
 		}
-		startDownload := false
-		if event.kind == requestReceived {
-			key := requestKey{clientID: event.job.clientID, requestID: event.job.imageID}
-			previous, seen := seenRequests[key]
-			if seen && previous != event.job.request {
-				processingErr = fmt.Errorf("conflicting Q2 image download request: client %q request %q", key.clientID, key.requestID)
-				cancel(processingErr)
-				nack()
-				return
-			}
-			if !seen {
-				seenRequests[key] = event.job.request
-				startDownload = !f.outputConfirmed(key)
-			}
+		if legacyEOF {
+			slog.Debug("Ignoring legacy Q2 image downloads EOF", "clientID", event.job.clientID)
+			ack()
+			return
 		}
+		startDownload := false
+		key := requestKey{clientID: event.job.clientID, requestID: event.job.imageID}
+		first, err := registry.register(key, event.job.request)
+		if err != nil {
+			processingErr = err
+			cancel(err)
+			nack()
+			return
+		}
+		startDownload = first && !f.outputConfirmed(key)
 		event.receipt = requestReceipt{ack: ack, nack: nack}
 		select {
 		case <-ctx.Done():
@@ -96,34 +124,30 @@ func (f *Fetcher) receiveRequests(ctx context.Context, cancel context.CancelCaus
 	return errors.Join(processingErr, consumeErr)
 }
 
-func (f *Fetcher) readRequest(msg middleware.Message) (pipelineEvent, error) {
+func (f *Fetcher) readRequest(msg middleware.Message) (pipelineEvent, bool, error) {
 	request, err := inner.DeserializeImageDownload(&msg)
 	if err != nil {
-		return pipelineEvent{}, err
+		return pipelineEvent{}, false, err
 	}
 	if strings.TrimSpace(request.ClientID) == "" {
-		return pipelineEvent{}, fmt.Errorf("image download message has no client_id")
+		return pipelineEvent{}, false, fmt.Errorf("image download message has no client_id")
 	}
 	event := pipelineEvent{job: downloadJob{clientID: request.ClientID}}
 	switch request.Type {
 	case inner.MsgData:
-		if request.Request == nil || strings.TrimSpace(request.Request.RequestID) == "" || strings.TrimSpace(request.Request.ImageRef) == "" || request.FilterID != nil {
-			return pipelineEvent{}, fmt.Errorf("image download requires a request with request_id and image_ref")
+		if request.Request == nil || strings.TrimSpace(request.Request.RequestID) == "" || strings.TrimSpace(request.Request.ImageRef) == "" {
+			return pipelineEvent{}, false, fmt.Errorf("image download requires a request with request_id and image_ref")
 		}
 		event.kind = requestReceived
 		event.job.imageID = request.Request.RequestID
 		event.job.request = *request.Request
 	case inner.MsgEOF:
 		if request.Request != nil {
-			return pipelineEvent{}, fmt.Errorf("image downloads EOF must not contain a request")
+			return pipelineEvent{}, false, fmt.Errorf("image downloads EOF must not contain a request")
 		}
-		if request.FilterID == nil || *request.FilterID < 0 || *request.FilterID >= f.filterAmount {
-			return pipelineEvent{}, fmt.Errorf("missing or invalid Q2 filter_id")
-		}
-		event.kind = eofReceived
-		event.filterID = *request.FilterID
+		return event, true, nil
 	default:
-		return pipelineEvent{}, fmt.Errorf("unexpected image download message type: %d", request.Type)
+		return pipelineEvent{}, false, fmt.Errorf("unexpected image download message type: %d", request.Type)
 	}
-	return event, nil
+	return event, false, nil
 }

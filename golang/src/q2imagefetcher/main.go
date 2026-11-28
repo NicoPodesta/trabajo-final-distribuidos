@@ -43,10 +43,6 @@ func loadConfig() (q2imagefetcher.FetcherConfig, error) {
 	if err != nil {
 		return q2imagefetcher.FetcherConfig{}, err
 	}
-	filterAmount, err := config.OptionalInt("Q2_FILTER_AMOUNT", 1)
-	if err != nil {
-		return q2imagefetcher.FetcherConfig{}, err
-	}
 	fetcherID, err := config.OptionalInt("Q2_FETCHER_ID", 0)
 	if err != nil {
 		return q2imagefetcher.FetcherConfig{}, err
@@ -63,7 +59,6 @@ func loadConfig() (q2imagefetcher.FetcherConfig, error) {
 		ChunkSize:          chunkSize,
 		MaxPendingRequests: maxPendingRequests,
 		DownloadWorkers:    downloadWorkers,
-		FilterAmount:       filterAmount,
 		FetcherID:          fetcherID,
 		FetcherAmount:      fetcherAmount,
 	}, nil

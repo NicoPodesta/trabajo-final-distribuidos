@@ -224,14 +224,6 @@ func (h *ClientHandler) sendQ2Articles(clientID string, batchID uint64, items []
 	return h.articleSectionsQueue.Send(*msg)
 }
 
-func (h *ClientHandler) sendQ2EOF(clientID string, totalBatches uint64) error {
-	msg, err := inner.SerializeQ2ArticlesCountedEOF(clientID, totalBatches)
-	if err != nil {
-		return err
-	}
-	return h.articleSectionsQueue.Send(*msg)
-}
-
 func (h *ClientHandler) sendAbstracts(clientID string, batchID uint64, items []inner.AbstractItem) error {
 	msg, err := inner.SerializeAbstracts(clientID, batchID, items)
 	if err != nil {

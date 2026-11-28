@@ -21,6 +21,7 @@ func (f *Fetcher) Run(ctx context.Context) (err error) {
 	stopperDone := make(chan struct{})
 	jobs := make(chan downloadJob, 1)
 	events := make(chan pipelineEvent, f.maxPendingRequests)
+	registry := newRequestRegistry()
 	receiverDone := make(chan error, 1)
 	downloaderDone := make(chan error, f.downloadWorkers)
 	publisherDone := make(chan error, 1)
@@ -32,7 +33,7 @@ func (f *Fetcher) Run(ctx context.Context) (err error) {
 	slog.Info("Consuming Q2 image downloads", "queue", f.queueName, "fetcherID", f.id, "chunkSize", f.chunkSize,
 		"maxPendingRequests", f.maxPendingRequests, "downloaders", f.downloadWorkers)
 	go func() {
-		receiverErr := f.receiveRequests(ctx, cancel, jobs, events)
+		receiverErr := f.receiveRequests(ctx, cancel, jobs, events, registry)
 		close(jobs)
 		close(consumingDone)
 		receiverDone <- receiverErr
@@ -40,7 +41,7 @@ func (f *Fetcher) Run(ctx context.Context) (err error) {
 	for i := 0; i < f.downloadWorkers; i++ {
 		go func() { downloaderDone <- f.downloadImages(ctx, cancel, jobs, events) }()
 	}
-	go func() { publisherDone <- f.publishImages(ctx, cancel, events) }()
+	go func() { publisherDone <- f.publishImages(ctx, cancel, events, registry) }()
 
 	// El publicador drena los eventos hasta que terminan todos los descargadores
 	receiverErr := <-receiverDone

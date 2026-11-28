@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
-	"trabajo-final-distribuidos/common/eofcoordinator"
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/resultpublisher"
@@ -25,15 +23,12 @@ type FilterConfig struct {
 	MOMHost       string
 	MOMPort       int
 	FilterID      int
-	FilterAmount  int
 	Prefetch      int
 	FetcherAmount int
 }
 
 type Filter struct {
 	id                int
-	mu                sync.Mutex
-	coordinator       *eofcoordinator.EOFCoordinator
 	articlesQueue     middleware.Middleware
 	downloadsQueues   []middleware.Middleware
 	manifestPublisher manifestPublisher
@@ -48,8 +43,8 @@ func NewFilter(config FilterConfig) (*Filter, error) {
 	if config.FetcherAmount < 1 {
 		return nil, fmt.Errorf("Q2_FETCHER_AMOUNT must be positive")
 	}
-	if config.FilterAmount < 1 || config.FilterID < 0 || config.FilterID >= config.FilterAmount || config.Prefetch < 1 || config.Prefetch > 65535 {
-		return nil, fmt.Errorf("invalid Q2 filter identity, amount or prefetch")
+	if config.FilterID < 0 || config.Prefetch < 1 || config.Prefetch > 65535 {
+		return nil, fmt.Errorf("invalid Q2 filter identity or prefetch")
 	}
 	settings := middleware.ConnSettings{Hostname: config.MOMHost, Port: config.MOMPort}
 	manifestPublisher := resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout)
@@ -69,11 +64,6 @@ func NewFilter(config FilterConfig) (*Filter, error) {
 		}
 		filter.downloadsQueues = append(filter.downloadsQueues, queue)
 	}
-	coordinator, err := eofcoordinator.New("q2_filter_control", config.FilterID, config.FilterAmount, settings)
-	if err != nil {
-		return nil, errors.Join(err, filter.closeDownloads(), manifestPublisher.Close(), articlesQueue.Close())
-	}
-	filter.coordinator = coordinator
 	return filter, nil
 }
 
@@ -87,7 +77,7 @@ func (filter *Filter) closeDownloads() error {
 
 func (filter *Filter) Run() (runErr error) {
 	defer func() {
-		runErr = errors.Join(runErr, filter.coordinator.Close(), filter.closeDownloads(), filter.manifestPublisher.Close(), filter.articlesQueue.Close())
+		runErr = errors.Join(runErr, filter.closeDownloads(), filter.manifestPublisher.Close(), filter.articlesQueue.Close())
 	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	shutdown.OnSignal(cancel)
@@ -100,7 +90,6 @@ func (filter *Filter) Run() (runErr error) {
 		for {
 			// Reintenta si la cancelación llegó antes de registrar un consumidor
 			_ = filter.articlesQueue.StopConsuming()
-			_ = filter.coordinator.Stop()
 			select {
 			case <-finished:
 				return
@@ -110,19 +99,9 @@ func (filter *Filter) Run() (runErr error) {
 	}()
 	defer func() { cancel(); close(finished); <-stopped }()
 
-	controlDone := make(chan error, 1)
-	go func() {
-		err := filter.coordinator.Start(filter.publishEOF)
-		if err == nil && ctx.Err() == nil {
-			err = fmt.Errorf("Q2 control consumer stopped unexpectedly")
-		}
-		controlDone <- err
-		cancel()
-	}()
-
-	err := filter.coordinator.WaitReady(ctx)
+	var err error
 	var processingErr error
-	if err == nil && ctx.Err() == nil {
+	if ctx.Err() == nil {
 		slog.Info("Consuming articles from RabbitMQ...", "queue", articleSectionsQueueName, "filterID", filter.id)
 		err = filter.articlesQueue.StartConsuming(func(msg middleware.Message, ack func(), nack func()) {
 			if processingErr != nil || ctx.Err() != nil {
@@ -139,11 +118,10 @@ func (filter *Filter) Run() (runErr error) {
 		})
 	}
 	cancel()
-	controlErr := <-controlDone
 	if errors.Is(err, context.Canceled) {
 		err = nil
 	}
-	return errors.Join(processingErr, err, controlErr)
+	return errors.Join(processingErr, err)
 }
 
 func (filter *Filter) handleMessage(msg middleware.Message) error {
@@ -155,23 +133,18 @@ func (filter *Filter) handleMessage(msg middleware.Message) error {
 		return fmt.Errorf("Q2 articles message has no client_id")
 	}
 
-	filter.mu.Lock()
-	defer filter.mu.Unlock()
-
 	switch articleMsg.Type {
 	case inner.MsgData:
-		if articleMsg.BatchID == 0 || articleMsg.TotalBatches != nil {
-			return fmt.Errorf("Q2 data requires batch_id and must not contain total_batches")
+		if articleMsg.BatchID == 0 {
+			return fmt.Errorf("Q2 data requires batch_id")
 		}
-		if err := filter.handleArticlesMessage(articleMsg); err != nil {
-			return err
-		}
-		return filter.coordinator.OnBatchProcessed(articleMsg.ClientID)
+		return filter.handleArticlesMessage(articleMsg)
 	case inner.MsgEOF:
-		if articleMsg.BatchID != 0 || articleMsg.TotalBatches == nil || len(articleMsg.Records) != 0 {
-			return fmt.Errorf("Q2 EOF requires total_batches, no batch_id and no articles")
+		if articleMsg.BatchID != 0 || len(articleMsg.Records) != 0 {
+			return fmt.Errorf("Q2 EOF requires no batch_id or articles")
 		}
-		return filter.coordinator.BroadcastWithTotal(articleMsg.ClientID, *articleMsg.TotalBatches)
+		slog.Debug("Ignoring legacy Q2 input EOF", "clientID", articleMsg.ClientID)
+		return nil
 	default:
 		return fmt.Errorf("unexpected Q2 articles message type: %d", articleMsg.Type)
 	}

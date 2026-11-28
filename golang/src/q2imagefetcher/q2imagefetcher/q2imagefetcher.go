@@ -27,7 +27,6 @@ type FetcherConfig struct {
 	ChunkSize          int
 	MaxPendingRequests int
 	DownloadWorkers    int
-	FilterAmount       int
 	FetcherID          int
 	FetcherAmount      int
 }
@@ -44,7 +43,6 @@ type Fetcher struct {
 	chunkSize          int
 	maxPendingRequests int
 	downloadWorkers    int
-	filterAmount       int
 }
 
 type imagePublisher interface {
@@ -55,9 +53,6 @@ type imagePublisher interface {
 func NewFetcher(config FetcherConfig) (*Fetcher, error) {
 	if config.FetcherAmount < 1 || config.FetcherID < 0 || config.FetcherID >= config.FetcherAmount {
 		return nil, fmt.Errorf("invalid Q2 fetcher identity or amount")
-	}
-	if config.FilterAmount < 1 {
-		return nil, fmt.Errorf("Q2_FILTER_AMOUNT must be positive")
 	}
 	if config.ChunkSize <= 0 || uint64(config.ChunkSize) > math.MaxUint32 {
 		return nil, fmt.Errorf("CHUNK_SIZE must be positive and fit in uint32")
@@ -114,7 +109,6 @@ func NewFetcher(config FetcherConfig) (*Fetcher, error) {
 		chunkSize:          config.ChunkSize,
 		maxPendingRequests: config.MaxPendingRequests,
 		downloadWorkers:    config.DownloadWorkers,
-		filterAmount:       config.FilterAmount,
 	}, nil
 }
 
