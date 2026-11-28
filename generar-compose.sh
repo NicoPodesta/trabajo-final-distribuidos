@@ -266,7 +266,7 @@ YAML
 stateful_worker() {
   local data_volume="$1_data"
   data_volumes+=("$data_volume")
-  worker "$@" "DATA_DIR=/data"
+  worker "$@" "DATA_DIR=/data" "TOMBSTONE_TTL=1h"
 }
 
 rabbitmq() {

@@ -568,6 +568,7 @@ services:
     - Q5_AVG_PARTIAL_PREFETCH=20
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q5_avg_partial_0_data:/data
@@ -588,6 +589,7 @@ services:
     - Q5_AVG_PARTIAL_PREFETCH=20
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q5_avg_partial_1_data:/data
@@ -608,6 +610,7 @@ services:
     - Q5_AVG_PARTIAL_PREFETCH=20
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q5_avg_partial_2_data:/data
@@ -627,6 +630,7 @@ services:
     - Q5_FILTER_PREFETCH=20
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q5_filter_0_data:/data
@@ -646,6 +650,7 @@ services:
     - Q5_FILTER_PREFETCH=20
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q5_filter_1_data:/data
@@ -665,6 +670,7 @@ services:
     - Q5_FILTER_PREFETCH=20
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q5_filter_2_data:/data
@@ -684,6 +690,7 @@ services:
     - Q5_FILTER_AMOUNT=3
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q5_avg_aggregator_0_data:/data
@@ -703,6 +710,7 @@ services:
     - Q4_WORD_COUNTER_PREFETCH=20
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q4_word_counter_0_data:/data
@@ -722,6 +730,7 @@ services:
     - Q4_WORD_COUNTER_PREFETCH=20
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q4_word_counter_1_data:/data
@@ -741,6 +750,7 @@ services:
     - Q4_WORD_COUNTER_PREFETCH=20
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q4_word_counter_2_data:/data
@@ -759,6 +769,7 @@ services:
     - Q4_WORD_COUNTER_AMOUNT=3
     - HEALTH_PORT=9090
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q4_top20_merger_data:/data

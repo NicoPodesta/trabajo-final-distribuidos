@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 )
 
 func RequiredString(name string) (string, error) {
@@ -44,4 +45,16 @@ func OptionalInt(name string, defaultValue int) (int, error) {
 		return 0, fmt.Errorf("invalid %s: %w", name, err)
 	}
 	return parsed, nil
+}
+
+func RequiredDuration(name string) (time.Duration, error) {
+	raw, err := RequiredString(name)
+	if err != nil {
+		return 0, err
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s: %w", name, err)
+	}
+	return value, nil
 }
