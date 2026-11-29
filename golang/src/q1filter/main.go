@@ -29,6 +29,14 @@ func loadConfig() (q1filter.FilterConfig, error) {
 	if err != nil {
 		return q1filter.FilterConfig{}, err
 	}
+	dataDir, err := config.RequiredString("DATA_DIR")
+	if err != nil {
+		return q1filter.FilterConfig{}, err
+	}
+	tombstoneTTL, err := config.RequiredDuration("TOMBSTONE_TTL")
+	if err != nil {
+		return q1filter.FilterConfig{}, err
+	}
 	prefetch, err := config.OptionalInt("Q1_PREFETCH", 1)
 	if err != nil {
 		return q1filter.FilterConfig{}, err
@@ -39,6 +47,8 @@ func loadConfig() (q1filter.FilterConfig, error) {
 		MOMPort:      momPort,
 		FilterID:     filterID,
 		FilterAmount: filterAmount,
+		DataDir:      dataDir,
+		TombstoneTTL: tombstoneTTL,
 		Prefetch:     prefetch,
 	}, nil
 }
@@ -51,18 +61,18 @@ func run() int {
 		return 1
 	}
 
-	server, err := q1filter.NewFilter(workerConfig)
-	if err != nil {
-		slog.Error("While initializing Q1 filter", "err", err)
-		return 1
-	}
-
 	healthSrv, err := healthcheck.StartFromEnv()
 	if err != nil {
 		slog.Error("While starting Q1 filter healthcheck server", "err", err)
 		return 1
 	}
 	defer healthSrv.CloseAndLog()
+
+	server, err := q1filter.NewFilter(workerConfig, healthSrv.MarkError)
+	if err != nil {
+		slog.Error("While initializing Q1 filter", "err", err)
+		return 1
+	}
 
 	if err := server.Run(); err != nil {
 		slog.Error("Q1 filter stopped with error", "err", err)

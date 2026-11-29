@@ -321,7 +321,11 @@ services:
     - Q1_FILTER_AMOUNT=3
     - Q1_PREFETCH=${Q1_PREFETCH:-4}
     - HEALTH_PORT=9090
+    - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
+    volumes:
+    - q1_filter_0_data:/data
 
   q1_filter_1:
     build:
@@ -338,7 +342,11 @@ services:
     - Q1_FILTER_AMOUNT=3
     - Q1_PREFETCH=${Q1_PREFETCH:-4}
     - HEALTH_PORT=9090
+    - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
+    volumes:
+    - q1_filter_1_data:/data
 
   q1_filter_2:
     build:
@@ -355,7 +363,11 @@ services:
     - Q1_FILTER_AMOUNT=3
     - Q1_PREFETCH=${Q1_PREFETCH:-4}
     - HEALTH_PORT=9090
+    - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
+    volumes:
+    - q1_filter_2_data:/data
 
   q2_filter_0:
     build:
@@ -817,6 +829,9 @@ volumes:
   gateway_0_data:
   gateway_1_data:
   gateway_2_data:
+  q1_filter_0_data:
+  q1_filter_1_data:
+  q1_filter_2_data:
   q5_avg_partial_0_data:
   q5_avg_partial_1_data:
   q5_avg_partial_2_data:

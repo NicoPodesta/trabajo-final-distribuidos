@@ -321,7 +321,7 @@ YAML
   done
 
   for id in $(seq 0 $((q1_filter_count - 1))); do
-    worker "q1_filter_${id}" q1filter "Q1_FILTER_ID=${id}" "Q1_FILTER_AMOUNT=${q1_filter_count}" 'Q1_PREFETCH=${Q1_PREFETCH:-4}' "HEALTH_PORT=9090"
+    stateful_worker "q1_filter_${id}" q1filter "Q1_FILTER_ID=${id}" "Q1_FILTER_AMOUNT=${q1_filter_count}" 'Q1_PREFETCH=${Q1_PREFETCH:-4}' "HEALTH_PORT=9090"
   done
   for id in $(seq 0 $((q2_filter_count - 1))); do
     worker "q2_filter_${id}" q2filter "Q2_FILTER_ID=${id}" 'Q2_PREFETCH=${Q2_PREFETCH:-4}' "Q2_FETCHER_AMOUNT=${q2_fetcher_count}" "HEALTH_PORT=9090"
