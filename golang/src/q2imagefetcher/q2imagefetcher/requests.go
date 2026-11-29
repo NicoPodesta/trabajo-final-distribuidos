@@ -33,6 +33,7 @@ type eventKind uint8
 const (
 	requestReceived eventKind = iota
 	downloadFinished
+	clientFinished
 )
 
 // Para enviar metadatos y la ruta del archivo temporal
@@ -42,34 +43,50 @@ type pipelineEvent struct {
 	receipt requestReceipt
 	image   *DownloadedImage
 	err     error
+	done    chan struct{}
 }
 
 type requestRegistry struct {
-	mu       sync.Mutex
-	requests map[requestKey]inner.ImageDownloadRequest
+	mu      sync.Mutex
+	clients map[string]map[string]inner.ImageDownloadRequest
 }
 
 func newRequestRegistry() *requestRegistry {
-	return &requestRegistry{requests: make(map[requestKey]inner.ImageDownloadRequest)}
+	return &requestRegistry{clients: make(map[string]map[string]inner.ImageDownloadRequest)}
 }
 
 func (r *requestRegistry) register(key requestKey, request inner.ImageDownloadRequest) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	previous, exists := r.requests[key]
+	requests := r.clients[key.clientID]
+	if requests == nil {
+		requests = make(map[string]inner.ImageDownloadRequest)
+		r.clients[key.clientID] = requests
+	}
+	previous, exists := requests[key.requestID]
 	if exists && previous != request {
 		return false, fmt.Errorf("conflicting Q2 image download request: client %q request %q", key.clientID, key.requestID)
 	}
 	if exists {
 		return false, nil
 	}
-	r.requests[key] = request
+	requests[key.requestID] = request
 	return true, nil
 }
 
 func (r *requestRegistry) complete(key requestKey) {
 	r.mu.Lock()
-	delete(r.requests, key)
+	defer r.mu.Unlock()
+	requests := r.clients[key.clientID]
+	delete(requests, key.requestID)
+	if len(requests) == 0 {
+		delete(r.clients, key.clientID)
+	}
+}
+
+func (r *requestRegistry) removeClient(clientID string) {
+	r.mu.Lock()
+	delete(r.clients, clientID)
 	r.mu.Unlock()
 }
 
