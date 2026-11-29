@@ -43,7 +43,7 @@ type pipelineEvent struct {
 	receipt requestReceipt
 	image   *DownloadedImage
 	err     error
-	done    chan struct{}
+	done    chan error
 }
 
 type requestRegistry struct {
@@ -90,6 +90,17 @@ func (r *requestRegistry) removeClient(clientID string) {
 	r.mu.Unlock()
 }
 
+func (r *requestRegistry) requestIDs(clientID string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	requests := r.clients[clientID]
+	requestIDs := make([]string, 0, len(requests))
+	for requestID := range requests {
+		requestIDs = append(requestIDs, requestID)
+	}
+	return requestIDs
+}
+
 func (f *Fetcher) receiveRequests(ctx context.Context, cancel context.CancelCauseFunc, jobs chan<- downloadJob, events chan<- pipelineEvent, registry *requestRegistry) error {
 	var processingErr error
 	consumeErr := f.downloadsQueue.StartConsuming(func(msg middleware.Message, ack func(), nack func()) {
@@ -106,6 +117,18 @@ func (f *Fetcher) receiveRequests(ctx context.Context, cancel context.CancelCaus
 		}
 		if legacyEOF {
 			slog.Debug("Ignoring legacy Q2 image downloads EOF", "clientID", event.job.clientID)
+			ack()
+			return
+		}
+		if f.tombstones.Has(event.job.clientID) {
+			if err := f.removeCompletedImage(event.job.clientID, event.job.imageID); err != nil {
+				processingErr = err
+				cancel(err)
+				nack()
+				return
+			}
+			slog.Debug("Discarding Q2 image request of a finished client", "clientID", event.job.clientID,
+				"imageID", event.job.imageID)
 			ack()
 			return
 		}

@@ -47,9 +47,11 @@ func (s *publicationState) isFinished(clientID string) bool {
 
 func (s *publicationState) finish(clientID string) *clientPending {
 	s.finishedClients[clientID] = struct{}{}
-	client := s.clients[clientID]
+	return s.clients[clientID]
+}
+
+func (s *publicationState) removeClient(clientID string) {
 	delete(s.clients, clientID)
-	return client
 }
 
 func (s *publicationState) removeImage(clientID, imageID string) {
@@ -68,7 +70,10 @@ func (f *Fetcher) publishImages(ctx context.Context, cancel context.CancelCauseF
 	var processingErr error
 	for event := range events {
 		if event.kind == clientFinished {
-			f.finishClient(event.job.clientID, event.done, state, registry)
+			if err := f.finishClient(event.job.clientID, event.done, state, registry); err != nil {
+				processingErr = errors.Join(processingErr, err)
+				cancel(err)
+			}
 			continue
 		}
 		if ctx.Err() != nil {
@@ -89,6 +94,15 @@ func (f *Fetcher) publishImages(ctx context.Context, cancel context.CancelCauseF
 				registry.complete(key)
 				continue
 			}
+			if f.tombstones.Has(key.clientID) {
+				client := state.client(key.clientID)
+				if pending := client.images[key.requestID]; pending != nil {
+					pending.receipts = append(pending.receipts, event.receipt)
+				} else {
+					client.images[key.requestID] = &pendingImage{receipts: []requestReceipt{event.receipt}}
+				}
+				continue
+			}
 			if f.outputConfirmed(key) {
 				completePath, partialPath := imageCachePaths(f.imagesDir, key.clientID, key.requestID)
 				if err := errors.Join(removeImageFile(completePath), removeImageFile(partialPath)); err != nil {
@@ -106,9 +120,9 @@ func (f *Fetcher) publishImages(ctx context.Context, cancel context.CancelCauseF
 			}
 			client.images[event.job.imageID] = &pendingImage{receipts: []requestReceipt{event.receipt}}
 		case downloadFinished:
-			if state.isFinished(event.job.clientID) {
-				f.removeFinishedImage(event)
-				continue
+			if state.isFinished(event.job.clientID) || f.tombstones.Has(event.job.clientID) {
+				err = f.removeFinishedImage(event)
+				break
 			}
 			err = f.resolveImage(ctx, event, state.clients[event.job.clientID])
 			if err == nil {
@@ -139,31 +153,45 @@ func (f *Fetcher) publishImages(ctx context.Context, cancel context.CancelCauseF
 	return processingErr
 }
 
-func (f *Fetcher) finishClient(clientID string, done chan struct{}, state *publicationState, registry *requestRegistry) {
+func (f *Fetcher) finishClient(clientID string, done chan error, state *publicationState, registry *requestRegistry) (err error) {
 	if done != nil {
-		defer close(done)
+		defer func() { done <- err }()
 	}
 	client := state.finish(clientID)
-	registry.removeClient(clientID)
-	if client == nil {
-		return
+	requestIDs := make(map[string]struct{})
+	for _, requestID := range registry.requestIDs(clientID) {
+		requestIDs[requestID] = struct{}{}
 	}
-	for _, pending := range client.images {
-		for _, receipt := range pending.receipts {
-			// reencolar el mensaje recrearía estado invalido
-			receipt.ack()
+	if client != nil {
+		for requestID := range client.images {
+			requestIDs[requestID] = struct{}{}
 		}
 	}
+	if err := f.cleanupClient(clientID, requestIDs); err != nil {
+		return err
+	}
+	state.removeClient(clientID)
+	registry.removeClient(clientID)
+	if client != nil {
+		for _, pending := range client.images {
+			for _, receipt := range pending.receipts {
+				// reencolar el mensaje recrearía estado invalido
+				receipt.ack()
+			}
+		}
+	}
+	return nil
 }
 
-func (f *Fetcher) removeFinishedImage(event pipelineEvent) {
+func (f *Fetcher) removeFinishedImage(event pipelineEvent) error {
 	if event.image == nil {
-		return
+		return nil
 	}
 	if err := removeImageFile(event.image.Path); err != nil {
-		slog.Warn("Failed to remove image from finished Q2 client", "clientID", event.job.clientID,
-			"imageID", event.job.imageID, "path", event.image.Path, "err", err)
+		return fmt.Errorf("removing image from finished Q2 client %q request %q: %w",
+			event.job.clientID, event.job.imageID, err)
 	}
+	return nil
 }
 
 func (f *Fetcher) resolveImage(ctx context.Context, event pipelineEvent, state *clientPending) error {

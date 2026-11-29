@@ -52,6 +52,10 @@ func loadConfig() (q2imagefetcher.FetcherConfig, error) {
 	if err != nil {
 		return q2imagefetcher.FetcherConfig{}, err
 	}
+	tombstoneTTL, err := config.RequiredDuration("TOMBSTONE_TTL")
+	if err != nil {
+		return q2imagefetcher.FetcherConfig{}, err
+	}
 
 	return q2imagefetcher.FetcherConfig{
 		MOMHost:            momHost,
@@ -62,6 +66,7 @@ func loadConfig() (q2imagefetcher.FetcherConfig, error) {
 		DownloadWorkers:    downloadWorkers,
 		FetcherID:          fetcherID,
 		FetcherAmount:      fetcherAmount,
+		TombstoneTTL:       tombstoneTTL,
 	}, nil
 }
 
@@ -74,17 +79,17 @@ func run() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	worker, err := q2imagefetcher.NewFetcher(workerConfig)
-	if err != nil {
-		slog.Error("While initializing Image Fetcher", "err", err)
-		return 1
-	}
 	healthSrv, err := healthcheck.StartFromEnv()
 	if err != nil {
 		slog.Error("While starting Q2 image fetcher healthcheck server", "err", err)
 		return 1
 	}
 	defer healthSrv.CloseAndLog()
+	worker, err := q2imagefetcher.NewFetcher(workerConfig, healthSrv.MarkError)
+	if err != nil {
+		slog.Error("While initializing Image Fetcher", "err", err)
+		return 1
+	}
 	if err := worker.Run(ctx); err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("Image Fetcher interrupted", "err", err)

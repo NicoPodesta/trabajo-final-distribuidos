@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/resultpublisher"
+	"trabajo-final-distribuidos/common/tombstone"
 	"trabajo-final-distribuidos/common/wal"
 )
 
@@ -29,20 +31,24 @@ type FetcherConfig struct {
 	DownloadWorkers    int
 	FetcherID          int
 	FetcherAmount      int
+	TombstoneTTL       time.Duration
 }
 
 type Fetcher struct {
+	settings           middleware.ConnSettings
 	id                 int
 	queueName          string
 	downloadsQueue     middleware.Middleware
 	publisher          imagePublisher
 	imagesDir          string
 	outputStore        *wal.Store
+	tombstones         *tombstone.Set
 	confirmedMu        sync.RWMutex
 	confirmedOutputs   map[requestKey]struct{}
 	chunkSize          int
 	maxPendingRequests int
 	downloadWorkers    int
+	markError          func(error)
 }
 
 type imagePublisher interface {
@@ -50,7 +56,10 @@ type imagePublisher interface {
 	Close() error
 }
 
-func NewFetcher(config FetcherConfig) (*Fetcher, error) {
+func NewFetcher(config FetcherConfig, markError func(error)) (*Fetcher, error) {
+	if markError == nil {
+		markError = func(error) {}
+	}
 	if config.FetcherAmount < 1 || config.FetcherID < 0 || config.FetcherID >= config.FetcherAmount {
 		return nil, fmt.Errorf("invalid Q2 fetcher identity or amount")
 	}
@@ -73,12 +82,17 @@ func NewFetcher(config FetcherConfig) (*Fetcher, error) {
 	if err := syncImageDirectory(config.DataDir); err != nil {
 		return nil, fmt.Errorf("syncing Q2 data directory %q: %w", config.DataDir, err)
 	}
-	outputStore, confirmedOutputs, err := openConfirmedOutputs(filepath.Join(config.DataDir, "wal"))
+	tombstones, err := tombstone.Open(filepath.Join(config.DataDir, "tombstones.log"), config.TombstoneTTL)
 	if err != nil {
 		return nil, err
 	}
+	outputStore, confirmedOutputs, err := openConfirmedOutputs(filepath.Join(config.DataDir, "wal"), imagesDir, tombstones)
+	if err != nil {
+		_ = tombstones.Close()
+		return nil, err
+	}
 	if err := syncImageDirectory(config.DataDir); err != nil {
-		_ = outputStore.Close()
+		_ = errors.Join(outputStore.Close(), tombstones.Close())
 		return nil, fmt.Errorf("syncing Q2 data directory %q: %w", config.DataDir, err)
 	}
 	for key := range confirmedOutputs {
@@ -95,24 +109,27 @@ func NewFetcher(config FetcherConfig) (*Fetcher, error) {
 	}
 	queue, err := middleware.CreateQueueWithPrefetchAndRetry(queueName, settings, config.MaxPendingRequests)
 	if err != nil {
-		_ = outputStore.Close()
+		_ = errors.Join(outputStore.Close(), tombstones.Close())
 		return nil, err
 	}
 	return &Fetcher{
+		settings:           settings,
 		id:                 config.FetcherID,
 		queueName:          queueName,
 		downloadsQueue:     queue,
 		publisher:          resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout),
 		imagesDir:          imagesDir,
 		outputStore:        outputStore,
+		tombstones:         tombstones,
 		confirmedOutputs:   confirmedOutputs,
 		chunkSize:          config.ChunkSize,
 		maxPendingRequests: config.MaxPendingRequests,
 		downloadWorkers:    config.DownloadWorkers,
+		markError:          markError,
 	}, nil
 }
 
-func openConfirmedOutputs(dir string) (*wal.Store, map[requestKey]struct{}, error) {
+func openConfirmedOutputs(dir, imagesDir string, tombstones *tombstone.Set) (*wal.Store, map[requestKey]struct{}, error) {
 	store, err := wal.Open(dir)
 	if err != nil {
 		return nil, nil, err
@@ -124,16 +141,43 @@ func openConfirmedOutputs(dir string) (*wal.Store, map[requestKey]struct{}, erro
 		return nil, nil, err
 	}
 	for _, clientID := range clientIDs {
+		finished := tombstones.Has(clientID)
+		clientKeys := make([]requestKey, 0)
 		_, err := store.Log(clientID, func(record wal.Record) error {
 			if record.Kind != kindQ2OutputConfirmed || record.N != 0 || strings.TrimSpace(string(record.Body)) == "" {
 				return fmt.Errorf("invalid Q2 confirmed output record")
 			}
-			confirmed[requestKey{clientID: clientID, requestID: string(record.Body)}] = struct{}{}
+			key := requestKey{clientID: clientID, requestID: string(record.Body)}
+			clientKeys = append(clientKeys, key)
+			if !finished {
+				confirmed[key] = struct{}{}
+			}
 			return nil
 		})
 		if err != nil {
 			_ = store.Close()
 			return nil, nil, err
+		}
+		if finished {
+			var cleanupErr error
+			for _, key := range clientKeys {
+				completePath, partialPath := imageCachePaths(imagesDir, key.clientID, key.requestID)
+				cleanupErr = errors.Join(cleanupErr, removeImageFile(completePath), removeImageFile(partialPath))
+			}
+			if cleanupErr != nil {
+				_ = store.Close()
+				return nil, nil, fmt.Errorf("cleaning recovered Q2 cache of finished client %q: %w", clientID, cleanupErr)
+			}
+			if len(clientKeys) > 0 {
+				if err := syncImageDirectory(imagesDir); err != nil {
+					_ = store.Close()
+					return nil, nil, fmt.Errorf("syncing recovered Q2 cache of finished client %q: %w", clientID, err)
+				}
+			}
+			if err := store.Remove(clientID); err != nil {
+				_ = store.Close()
+				return nil, nil, fmt.Errorf("removing recovered Q2 WAL of finished client %q: %w", clientID, err)
+			}
 		}
 	}
 	if len(confirmed) > 0 {
@@ -163,5 +207,54 @@ func (f *Fetcher) confirmOutput(key requestKey) error {
 		return err
 	}
 	f.confirmedOutputs[key] = struct{}{}
+	return nil
+}
+
+func (f *Fetcher) removeCompletedImage(clientID, requestID string) error {
+	completePath, _ := imageCachePaths(f.imagesDir, clientID, requestID)
+	return removeImageFile(completePath)
+}
+
+func (f *Fetcher) cleanupClient(clientID string, pendingRequestIDs map[string]struct{}) error {
+	requestIDs := make(map[string]bool, len(pendingRequestIDs))
+	for requestID := range pendingRequestIDs {
+		requestIDs[requestID] = false
+	}
+
+	f.confirmedMu.RLock()
+	for key := range f.confirmedOutputs {
+		if key.clientID == clientID {
+			requestIDs[key.requestID] = true
+		}
+	}
+	f.confirmedMu.RUnlock()
+
+	var cleanupErr error
+	for requestID, confirmed := range requestIDs {
+		completePath, partialPath := imageCachePaths(f.imagesDir, clientID, requestID)
+		cleanupErr = errors.Join(cleanupErr, removeImageFile(completePath))
+		if confirmed {
+			cleanupErr = errors.Join(cleanupErr, removeImageFile(partialPath))
+		}
+	}
+	if cleanupErr != nil {
+		return fmt.Errorf("cleaning Q2 image cache of client %q: %w", clientID, cleanupErr)
+	}
+	if len(requestIDs) > 0 {
+		if err := syncImageDirectory(f.imagesDir); err != nil {
+			return fmt.Errorf("syncing Q2 image cache after cleaning client %q: %w", clientID, err)
+		}
+	}
+
+	f.confirmedMu.Lock()
+	defer f.confirmedMu.Unlock()
+	if err := f.outputStore.Remove(clientID); err != nil {
+		return fmt.Errorf("removing Q2 WAL of client %q: %w", clientID, err)
+	}
+	for key := range f.confirmedOutputs {
+		if key.clientID == clientID {
+			delete(f.confirmedOutputs, key)
+		}
+	}
 	return nil
 }

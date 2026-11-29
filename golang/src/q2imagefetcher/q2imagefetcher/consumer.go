@@ -3,13 +3,16 @@ package q2imagefetcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
+
+	"trabajo-final-distribuidos/common/control"
 )
 
 func (f *Fetcher) Run(ctx context.Context) (err error) {
 	defer func() {
-		err = errors.Join(err, f.downloadsQueue.Close(), f.publisher.Close(), f.outputStore.Close())
+		err = errors.Join(err, f.downloadsQueue.Close(), f.publisher.Close(), f.outputStore.Close(), f.tombstones.Close())
 	}()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -22,6 +25,12 @@ func (f *Fetcher) Run(ctx context.Context) (err error) {
 	jobs := make(chan downloadJob, 1)
 	events := make(chan pipelineEvent, f.maxPendingRequests)
 	registry := newRequestRegistry()
+	controlListener, err := control.Start(f.settings, fmt.Sprintf("q2_image_fetcher_%d", f.id), func(clientID string) error {
+		return f.forgetClient(ctx, clientID, events)
+	}, f.markError)
+	if err != nil {
+		return err
+	}
 	receiverDone := make(chan error, 1)
 	downloaderDone := make(chan error, f.downloadWorkers)
 	publisherDone := make(chan error, 1)
@@ -45,6 +54,7 @@ func (f *Fetcher) Run(ctx context.Context) (err error) {
 
 	// El publicador drena los eventos hasta que terminan todos los descargadores
 	receiverErr := <-receiverDone
+	controlErr := controlListener.Close()
 	var downloaderErr error
 	for i := 0; i < f.downloadWorkers; i++ {
 		downloaderErr = errors.Join(downloaderErr, <-downloaderDone)
@@ -53,11 +63,24 @@ func (f *Fetcher) Run(ctx context.Context) (err error) {
 	publisherErr := <-publisherDone
 	<-stopperDone
 
-	err = errors.Join(receiverErr, downloaderErr, publisherErr)
+	err = errors.Join(receiverErr, controlErr, downloaderErr, publisherErr)
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(err, cause) {
 		err = errors.Join(err, cause)
 	}
 	return err
+}
+
+func (f *Fetcher) forgetClient(ctx context.Context, clientID string, events chan<- pipelineEvent) error {
+	if err := f.tombstones.Add(clientID); err != nil {
+		return fmt.Errorf("persisting Q2 tombstone for client %q: %w", clientID, err)
+	}
+	done := make(chan error, 1)
+	select {
+	case events <- pipelineEvent{kind: clientFinished, job: downloadJob{clientID: clientID}, done: done}:
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+	return <-done
 }
 
 func (f *Fetcher) stopOnCancellation(ctx context.Context, consumingDone <-chan struct{}) {
