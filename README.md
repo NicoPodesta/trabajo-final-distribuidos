@@ -86,9 +86,9 @@ make logs
 - El ACK de cada batch se envía después de publicar sus proyecciones en las tres colas.
 - Protocolo interno tipado con enums (`MsgData`, `MsgEOF`, `MsgChunk`): los batches sin coincidencias no se confunden con el fin de transmisión.
 - Cola única por Gateway `results_<gatewayID>`: los mensajes incluyen un header con `type`, `client_id` y `query_id`. Collector los reenvía por el socket de la sesión correspondiente.
-- Las cinco consultas usan `common/resultpublisher` para publicar resultados; Q2 a Q5 también publican EOF, reutilizando conexiones por Gateway.
-- Gateway espera el cierre de cada consulta (configurable con `EXPECTED_QUERIES`) antes de enviar el `EndOfRecords` final al cliente y cerrar la sesión. Q1 cierra al reunir los `batch_id` esperados; las demás consultas cierran por EOF.
-- En Q2 el Gateway espera el EOF de todos los fetchers, valida quién lo emite e ignora reportes repetidos.
+- Las cinco consultas usan `common/resultpublisher` para publicar resultados; Q3 a Q5 también publican EOF, reutilizando conexiones por Gateway.
+- Gateway espera el cierre de cada consulta (configurable con `EXPECTED_QUERIES`) antes de enviar el `EndOfRecords` final al cliente y cerrar la sesión. Q1 y Q5 cierran por `batch_id`, Q2 por manifiestos y `request_id`, y Q3 y Q4 por EOF.
+- En Q2 el Gateway espera un manifiesto por cada `batch_id` de 1 a `T` y el resultado terminal de todos los `request_id` declarados. Valida los duplicados y cierra también cuando todos los manifiestos están vacíos.
 
 ### Tokenizer
 
@@ -120,28 +120,34 @@ make logs
 #### Filtros
 
 - Seleccionan artículos modificados hasta 2020 inclusive, con una sección de biografía en inglés o francés. Ignoran mayúsculas y espacios en los extremos de la sección; omiten artículos sin referencia de imagen.
-- Comparten la cola de entrada y esperan que todas las réplicas estén listas en el canal de control antes de consumir.
-- Por cada coincidencia publican un pedido con nombre, URL del artículo y referencia de imagen. Reparten los pedidos por turnos entre los fetchers, cada uno con su propia cola.
-- Cuentan cada batch después de publicar todos sus pedidos, incluso si no produjo ninguno. El filtro que recibe el EOF del Gateway coordina los conteos.
-- Cuando todos reportaron y la suma alcanza el total esperado, cada filtro envía su EOF identificado a **todos los fetchers**, después de sus pedidos, aunque no les haya enviado imágenes.
+- Comparten la cola `article_sections`: cada batch lo procesa una réplica. El `batch_id` asignado por el Gateway se conserva ante una reentrega.
+- Por cada coincidencia generan un `request_id` estable con formato `<batch_id>:<indice>`. El hash de `(client_id, request_id)` fija el fetcher y su cola durante toda la ejecución, por lo que una reentrega conserva el destino.
+- Después de cada batch publican un manifiesto con su `batch_id` y todos sus `request_id`, incluso si la lista está vacía.
+- Los pedidos y el manifiesto usan publisher confirms. El filtro confirma el batch de entrada recién después de que RabbitMQ confirmó todas esas publicaciones. Los EOF antiguos se aceptan y descartan solamente por compatibilidad.
 
-#### Fetchers y coordinación del EOF
+#### Fetchers y cierre por manifiestos
 
-- Cada fetcher tiene un receptor de pedidos, varios descargadores y un único publicador trabajando concurrentemente.
-- El receptor registra cada imagen pendiente antes de entregarla a los descargadores. El publicador mantiene los pendientes y los EOFs recibidos separados por cliente.
-- El límite de mensajes recibidos sin confirmar incluye pedidos y EOFs; por defecto es cuatro por fetcher. Evita acumular trabajo sin límite, pero no limita los bytes en disco.
-- El publicador valida qué filtro envió cada EOF e ignora repetidos. Confirma los EOFs parciales para liberar espacio y seguir recibiendo pedidos de los otros filtros.
-- Cada fetcher publica su EOF cuando recibió los EOFs de todos los filtros y resolvió todas sus imágenes pendientes. También emite EOF si no recibió imágenes; confirma el último EOF de entrada después de publicar el suyo.
-- El Gateway espera un EOF de cada fetcher e ignora duplicados. Así, Q2 no termina mientras otro fetcher todavía descarga o publica imágenes.
+- Cada fetcher consume únicamente su cola fija. Tiene un receptor de pedidos, varios descargadores y un único publicador trabajando concurrentemente.
+- El receptor registra cada imagen pendiente antes de entregarla a los descargadores. El límite de mensajes sin confirmar es `Q2_MAX_PENDING_REQUESTS`, cuatro por defecto; evita acumular pedidos sin límite, pero no limita los bytes en disco.
+- Cada pedido termina con el último chunk de la imagen o con una fila sin imagen si falló el origen. Ambos resultados conservan el `request_id`; Q2 no publica EOF.
+- Al recibir `EndOfRecords`, el Gateway conoce el total `T`. Q2 termina cuando reunió los manifiestos de 1 a `T` y completó exactamente todos los `request_id` declarados. Los resultados y manifiestos repetidos se validan y descartan.
 
 #### Descargadores y publicación
 
 - Cada fetcher usa tres descargadores por defecto, configurables. Toman pedidos de un canal compartido: cada pedido lo descarga uno, mientras el publicador puede enviar otra imagen.
-- Descargan a archivos temporales y entregan al publicador la ruta y los metadatos. Las imágenes no se pasan completas por memoria.
-- El publicador envía fragmentos de hasta 64 KiB, borra el temporal y confirma el pedido. Esa confirmación indica publicación, no que el cliente ya guardó la imagen.
-- Cada descarga tiene un presupuesto de cinco segundos y hasta tres reintentos. Los errores 404 no se reintentan.
+- Descargan a un archivo parcial y lo renombran al completarlo. El publicador recibe la ruta y los metadatos; las imágenes no se pasan completas por memoria.
+- El publicador envía fragmentos de hasta 64 KiB, registra la salida confirmada en el WAL, confirma el pedido y borra la imagen local. Esa confirmación indica publicación en RabbitMQ, no que el cliente ya la guardó.
+- Cada descarga tiene un presupuesto total de cinco segundos y hasta tres reintentos. Solo se reintentan errores transitorios de red, HTTP 408 y HTTP 429; los 404 y 5xx no se reintentan.
 - Si falla el origen, se publica el nombre y la URL para conservar la fila del CSV sin imagen. Los errores internos detienen el fetcher, limpian temporales y rechazan el trabajo pendiente.
 - El cliente guarda los fragmentos en un archivo parcial y lo convierte en imagen completa al recibir el último. Al cerrar elimina las incompletas y avisa si el EOF final llegó con imágenes pendientes.
+
+#### Recuperación ante caídas
+
+- Los filtros y fetchers exponen un healthcheck UDP. El monitor líder reinicia con Docker los que dejan de responder.
+- Si cae un filtro antes de confirmar la entrada, RabbitMQ reencola el batch y cualquier filtro disponible puede reprocesarlo. El `request_id` estable y el shard fijo conservan el destino de cada pedido; el Gateway y el fetcher descartan las salidas ya completadas.
+- Si cae un fetcher, RabbitMQ reencola los pedidos sin confirmar en su cola fija y el monitor reinicia esa misma réplica. Otro fetcher no toma ese shard: se conserva el destino a cambio de esperar su reinicio.
+- En el reinicio del mismo contenedor, una imagen completa en cache evita repetir el GET y el WAL evita republicar una salida ya confirmada si solo se perdió el ACK de entrada. Una descarga parcial se repite desde cero.
+- Esta recuperación cubre caídas de filtros y fetchers dentro de la misma ejecución, mientras siguen vivos el cliente y el Gateway. Si cae el cliente o el Gateway se inicia una sesión nueva desde cero; si se recrea el contenedor del fetcher se pierde su cache y WAL.
 
 ### Q3
 
@@ -168,7 +174,7 @@ make logs
 - Cada join espera tantos EOFs como tokenizers haya. No necesita otro coordinador: tiene un único consumidor y cada tokenizer publica sus palabras antes de su EOF por la misma cola.
 - Al recibir todos los EOFs, el join publica el suyo y libera el vocabulario del cliente. También cierra si no recibió palabras o no encontró coincidencias.
 - El Gateway espera tantos EOFs de Q3 como joins haya. El cliente recibe el EOF final cuando terminan todas las consultas esperadas.
-- En Q3 los EOFs se cuentan por cantidad, sin identificar al emisor. A diferencia de Q2, este cierre no tolera EOFs duplicados.
+- En Q3 los EOFs se cuentan por cantidad, sin identificar al emisor. Este cierre no tolera EOFs duplicados.
 
 ### Q4
 
@@ -190,7 +196,7 @@ make logs
 
 ### Coordinación distribuida de EOF (Cierre por conteo)
 
-- Lo usan los filtros de Q2, el Tokenizer, el Avg Partial y el Filter de Q5, con `common/eofcoordinator`. Cada réplica cuenta los batches que procesó y publicó. La réplica que recibe el EOF con `total_batches` coordina: pide los conteos, y cuando la suma coincide con el total y reportaron todas, avisa a todas que emitan su EOF. El protocolo no depende del orden de llegada, evitando que un batch que una réplica tenía en procesamiento quede desfasado tras el EOF.
+- Lo usan el Tokenizer, el Avg Partial y el Filter de Q5, con `common/eofcoordinator`. Cada réplica cuenta los batches que procesó y publicó. La réplica que recibe el EOF con `total_batches` coordina: pide los conteos, y cuando la suma coincide con el total y reportaron todas, avisa a todas que emitan su EOF. El protocolo no depende del orden de llegada, evitando que un batch que una réplica tenía en procesamiento quede desfasado tras el EOF.
 - El coordinador supone un único EOF con total por cliente. Por eso el Tokenizer publica un solo EOF hacia `historical_counts` y `recent_articles`: si cada réplica del Tokenizer publicara el suyo, varias réplicas del Avg Partial se declararían coordinadoras del mismo cliente y la barrera fallaría.
 - Cada componente espera a que todas sus réplicas estén suscriptas al canal de control antes de consumir datos (`WaitReady`). Un mensaje de control que llega a una réplica que todavía no se suscribió se pierde, y la coordinación no llegaría nunca. Si una réplica no arranca, las demás no procesan.
 - La cantidad de réplicas queda fija durante la ejecución. El estado permanece en memoria. Se cuentan batches procesados, no distintos: una reentrega por una caída no está soportada.
