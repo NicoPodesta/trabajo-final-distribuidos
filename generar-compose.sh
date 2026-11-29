@@ -149,6 +149,8 @@ gateway() {
     - MOM_PORT=5672
     - EXPECTED_QUERIES=5
     - Q1_FILTER_AMOUNT=${q1_filter_count}
+    - Q2_FILTER_AMOUNT=${q2_filter_count}
+    - Q2_FETCHER_AMOUNT=${q2_fetcher_count}
     - Q3_JOIN_AMOUNT=${q3_join_count}
     - Q5_FILTER_AMOUNT=${q5_filter_count}
     - DATA_DIR=/data

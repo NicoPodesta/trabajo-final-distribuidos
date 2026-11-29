@@ -34,6 +34,8 @@ type GatewayConfig struct {
 	MOMHost                string
 	MOMPort                int
 	Q1FilterAmount         int
+	Q2FilterAmount         int
+	Q2FetcherAmount        int
 	ExpectedQueries        int
 	ExpectedEOFs           map[inner.QueryID]int
 	ResultsPrefetch        int
@@ -56,6 +58,12 @@ type Gateway struct {
 func NewGateway(config GatewayConfig) (gw *Gateway, err error) {
 	if config.Q1FilterAmount < 1 {
 		return nil, fmt.Errorf("Q1 filter amount must be positive")
+	}
+	if config.Q2FilterAmount < 1 {
+		return nil, fmt.Errorf("Q2 filter amount must be positive")
+	}
+	if config.Q2FetcherAmount < 1 {
+		return nil, fmt.Errorf("Q2 fetcher amount must be positive")
 	}
 	if config.ResultsPrefetch <= 0 {
 		config.ResultsPrefetch = defaultResultsPrefetch
@@ -117,6 +125,18 @@ func NewGateway(config GatewayConfig) (gw *Gateway, err error) {
 		replica := fmt.Sprintf("q1_filter_%d", filterID)
 		if err := control.Declare(settings, replica); err != nil {
 			return nil, fmt.Errorf("declaring Q1 control queue for filter %d: %w", filterID, err)
+		}
+	}
+	for filterID := 0; filterID < config.Q2FilterAmount; filterID++ {
+		replica := fmt.Sprintf("q2_filter_%d", filterID)
+		if err := control.Declare(settings, replica); err != nil {
+			return nil, fmt.Errorf("declaring Q2 control queue for filter %d: %w", filterID, err)
+		}
+	}
+	for fetcherID := 0; fetcherID < config.Q2FetcherAmount; fetcherID++ {
+		replica := fmt.Sprintf("q2_image_fetcher_%d", fetcherID)
+		if err := control.Declare(settings, replica); err != nil {
+			return nil, fmt.Errorf("declaring Q2 control queue for image fetcher %d: %w", fetcherID, err)
 		}
 	}
 

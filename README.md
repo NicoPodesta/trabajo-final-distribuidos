@@ -113,7 +113,10 @@ make logs
 - El Gateway completa el `batch_id` después de entregar sus resultados y recibir sus ACKs; si está vacío lo completa directamente. Los batches ya completados se confirman y descartan.
 - Q1 termina cuando el Gateway reunió exactamente los `batch_id` de 1 a `T`. Esto también permite cerrar entradas vacías.
 - Cada filtro expone un healthcheck UDP. El monitor líder reinicia con Docker los filtros que dejan de responder.
-- La recuperación cubre la caída de un filtro mientras siguen vivos el cliente y el Gateway. Si cae el cliente o el Gateway, se inicia una sesión nueva desde cero.
+- La recuperación cubre la caída de un filtro mientras siguen vivos el cliente y el Gateway: RabbitMQ reentrega los batches sin confirmar y no se agrega un WAL de batches en Q1.
+- Si la sesión termina o se aborta, el Gateway publica `COMPLETE` o `ABORT` a todas las réplicas. Cada filtro conserva durante una hora un tombstone persistente del `client_id` y confirma sin publicar los batches tardíos de esa sesión.
+- Las colas de control se declaran antes de recuperar sesiones del Gateway, por lo que el control puede esperar a un filtro caído. No sobreviven a una caída de RabbitMQ porque actualmente no son durables.
+- Si cae el cliente o el Gateway, una reconexión inicia una sesión nueva desde cero con otro `client_id`.
 
 ### Q2
 
