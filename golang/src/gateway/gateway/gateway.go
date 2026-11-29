@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
 )
@@ -32,6 +33,7 @@ type GatewayConfig struct {
 	ServerPort             string
 	MOMHost                string
 	MOMPort                int
+	Q1FilterAmount         int
 	ExpectedQueries        int
 	ExpectedEOFs           map[inner.QueryID]int
 	ResultsPrefetch        int
@@ -52,6 +54,9 @@ type Gateway struct {
 }
 
 func NewGateway(config GatewayConfig) (gw *Gateway, err error) {
+	if config.Q1FilterAmount < 1 {
+		return nil, fmt.Errorf("Q1 filter amount must be positive")
+	}
 	if config.ResultsPrefetch <= 0 {
 		config.ResultsPrefetch = defaultResultsPrefetch
 	}
@@ -106,6 +111,13 @@ func NewGateway(config GatewayConfig) (gw *Gateway, err error) {
 	resultsQ, err = middleware.CreateQueueWithPrefetchAndRetry(resultsQueueName, settings, config.ResultsPrefetch)
 	if err != nil {
 		return nil, err
+	}
+
+	for filterID := 0; filterID < config.Q1FilterAmount; filterID++ {
+		replica := fmt.Sprintf("q1_filter_%d", filterID)
+		if err := control.Declare(settings, replica); err != nil {
+			return nil, fmt.Errorf("declaring Q1 control queue for filter %d: %w", filterID, err)
+		}
 	}
 
 	controlExchange, err := middleware.CreateConfirmedExchangeMiddleware(inner.ControlExchange, []string{inner.ControlRoutingKey}, settings, middleware.DefaultConfirmTimeout)

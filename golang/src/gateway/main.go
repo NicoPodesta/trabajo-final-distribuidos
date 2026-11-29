@@ -48,6 +48,14 @@ func loadConfig() (gateway.GatewayConfig, error) {
 		return gateway.GatewayConfig{}, err
 	}
 
+	q1FilterAmount, err := config.OptionalInt("Q1_FILTER_AMOUNT", 1)
+	if err != nil {
+		return gateway.GatewayConfig{}, err
+	}
+	if q1FilterAmount < 1 {
+		return gateway.GatewayConfig{}, fmt.Errorf("Q1_FILTER_AMOUNT must be positive")
+	}
+
 	q5FilterAmount, err := config.OptionalInt("Q5_FILTER_AMOUNT", 1)
 	if err != nil {
 		return gateway.GatewayConfig{}, err
@@ -100,6 +108,7 @@ func loadConfig() (gateway.GatewayConfig, error) {
 		DataDir:                dataDir,
 		MOMHost:                momHost,
 		MOMPort:                momPort,
+		Q1FilterAmount:         q1FilterAmount,
 		ExpectedQueries:        expectedQueries,
 		ExpectedEOFs:           map[inner.QueryID]int{inner.Q3: q3JoinAmount, inner.Q5: q5FilterAmount},
 		ResultsPrefetch:        resultsPrefetch,

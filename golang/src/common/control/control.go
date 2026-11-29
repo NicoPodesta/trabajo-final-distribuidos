@@ -12,10 +12,15 @@ type Listener struct {
 	done     chan struct{}
 }
 
+func Declare(settings middleware.ConnSettings, replica string) error {
+	queueName := inner.ControlQueueName(replica)
+	return middleware.DeclareExchangeQueue(inner.ControlExchange, queueName, []string{inner.ControlRoutingKey}, settings)
+}
+
 func Start(settings middleware.ConnSettings, replica string, forget func(clientID string) error, markError func(error)) (*Listener, error) {
 	queueName := inner.ControlQueueName(replica)
 	keys := []string{inner.ControlRoutingKey}
-	if err := middleware.DeclareExchangeQueue(inner.ControlExchange, queueName, keys, settings); err != nil {
+	if err := Declare(settings, replica); err != nil {
 		return nil, err
 	}
 	consumer, err := middleware.CreateExchangeConsumerWithQueue(inner.ControlExchange, keys, queueName, settings)
