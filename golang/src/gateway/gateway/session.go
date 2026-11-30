@@ -26,6 +26,11 @@ type sessionDelivery struct {
 	q5TotalBatches *uint64
 }
 
+type q3ResultKey struct {
+	joinID  int
+	batchID uint64
+}
+
 type clientSession struct {
 	clientID            string
 	conn                net.Conn
@@ -53,6 +58,9 @@ type clientSession struct {
 	q2ObservedRequests  map[string]struct{}
 	q2CompletedRequests map[string]struct{}
 	q2QueryCompleted    bool
+	q3CompletedBatches  map[q3ResultKey]struct{}
+	q3CompletedJoins    map[int]struct{}
+	q3QueryCompleted    bool
 	q5Batches           *batchTracker
 	ackChan             chan struct{}
 
@@ -92,6 +100,8 @@ func newClientSession(
 		q2Manifests:         make(map[uint64][]string),
 		q2ObservedRequests:  make(map[string]struct{}),
 		q2CompletedRequests: make(map[string]struct{}),
+		q3CompletedBatches:  make(map[q3ResultKey]struct{}),
+		q3CompletedJoins:    make(map[int]struct{}),
 		q5Batches:           newBatchTracker("Q5"),
 		ackChan:             make(chan struct{}, 1),
 		notifyCh:            make(chan struct{}, 1),
@@ -221,6 +231,9 @@ func (s *clientSession) processDelivery(d sessionDelivery) error {
 	if d.header.QueryID == inner.Q2 {
 		return s.processQ2Delivery(d)
 	}
+	if d.header.QueryID == inner.Q3 {
+		return s.processQ3Delivery(d)
+	}
 	if d.header.QueryID == inner.Q1 {
 		switch d.header.Type {
 		case inner.MsgData:
@@ -270,6 +283,57 @@ func (s *clientSession) processDelivery(d sessionDelivery) error {
 	}
 	s.q1CompletedBatches[d.header.BatchID] = struct{}{}
 	return s.completeQ1IfReady()
+}
+
+func (s *clientSession) processQ3Delivery(d sessionDelivery) error {
+	if d.header.JoinID == nil || *d.header.JoinID < 0 || *d.header.JoinID >= s.eofsExpectedFor(inner.Q3) {
+		return errors.New("Q3 result requires a valid join_id")
+	}
+	if d.header.FilterID != nil {
+		return errors.New("Q3 result must not contain filter_id")
+	}
+
+	q3Msg, err := inner.DeserializeQ3Results(&d.msg)
+	if err != nil {
+		return err
+	}
+	joinID := *d.header.JoinID
+	switch d.header.Type {
+	case inner.MsgData:
+		if d.header.BatchID == 0 || len(q3Msg.Records) == 0 {
+			return errors.New("Q3 data result requires batch_id and records")
+		}
+		key := q3ResultKey{joinID: joinID, batchID: d.header.BatchID}
+		if _, completed := s.q3CompletedBatches[key]; completed {
+			slog.Debug("Discarding duplicate Q3 result batch", "clientID", s.clientID, "joinID", joinID, "batchID", d.header.BatchID)
+			return nil
+		}
+		for i := range q3Msg.Records {
+			if err := s.sendQ3Result(&q3Msg.Records[i]); err != nil {
+				return err
+			}
+		}
+		s.q3CompletedBatches[key] = struct{}{}
+		return nil
+	case inner.MsgEOF:
+		if d.header.BatchID != 0 || len(q3Msg.Records) != 0 {
+			return errors.New("Q3 EOF must contain join_id and no batch_id or records")
+		}
+		if _, completed := s.q3CompletedJoins[joinID]; completed {
+			slog.Debug("Discarding duplicate Q3 EOF", "clientID", s.clientID, "joinID", joinID)
+			return nil
+		}
+		s.q3CompletedJoins[joinID] = struct{}{}
+		if s.q3QueryCompleted || len(s.q3CompletedJoins) < s.eofsExpectedFor(inner.Q3) {
+			return nil
+		}
+		s.q3QueryCompleted = true
+		s.completedCount++
+		slog.Info("All expected Q3 joins completed for client", "clientID", s.clientID, "joins", len(s.q3CompletedJoins))
+		return s.finishIfAllQueriesComplete()
+	default:
+		return fmt.Errorf("unexpected Q3 result type: %d", d.header.Type)
+	}
 }
 
 func (s *clientSession) processQ2Delivery(d sessionDelivery) error {
@@ -526,6 +590,9 @@ func (s *clientSession) registerEOF(queryID inner.QueryID, filterID *int) (bool,
 
 	if queryID == inner.Q1 {
 		return false, errors.New("Q1 completion does not use worker EOFs")
+	}
+	if queryID == inner.Q3 {
+		return false, errors.New("Q3 completion uses join identifiers")
 	}
 	s.receivedEOFs[queryID]++
 	if s.receivedEOFs[queryID] == s.eofsExpectedFor(queryID) {

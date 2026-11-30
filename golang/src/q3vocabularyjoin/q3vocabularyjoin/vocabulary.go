@@ -112,7 +112,7 @@ func (join *VocabularyJoin) addVocabulary(clientID string, batchID uint64, recor
 		matches = append(matches, result.Q3Result{Word: record.Word})
 	}
 	if len(matches) > 0 {
-		if err := join.publishResults(clientID, matches); err != nil {
+		if err := join.publishResults(clientID, batchID, matches); err != nil {
 			return err
 		}
 		for _, match := range matches {

@@ -12,6 +12,7 @@ type ResultHeader struct {
 	QueryID  QueryID `json:"query_id"`
 	BatchID  uint64  `json:"batch_id,omitempty"`
 	FilterID *int    `json:"filter_id,omitempty"`
+	JoinID   *int    `json:"join_id,omitempty"`
 }
 
 func (h *ResultHeader) IsEOF() bool {

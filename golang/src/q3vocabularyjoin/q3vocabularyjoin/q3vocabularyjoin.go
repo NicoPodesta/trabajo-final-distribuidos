@@ -21,6 +21,7 @@ type VocabularyJoinConfig struct {
 type VocabularyJoin struct {
 	vocabularyQueue  middleware.Middleware
 	queueName        string
+	joinID           int
 	resultsPublisher *resultpublisher.Publisher
 	clients          map[string]*clientVocabulary
 	closedClients    map[string]uint64
@@ -36,6 +37,7 @@ func NewVocabularyJoin(config VocabularyJoinConfig) (*VocabularyJoin, error) {
 	return &VocabularyJoin{
 		vocabularyQueue:  queue,
 		queueName:        queueName,
+		joinID:           config.JoinID,
 		resultsPublisher: resultpublisher.New(settings),
 		clients:          make(map[string]*clientVocabulary),
 		closedClients:    make(map[string]uint64),
