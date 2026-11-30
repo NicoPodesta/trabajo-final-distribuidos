@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"trabajo-final-distribuidos/common/eofcoordinator"
@@ -117,11 +118,14 @@ func (tokenizer *Tokenizer) Run() error {
 		if err := tokenizer.coordinator.Start(func(clientID string) error {
 			tokenizer.mu.Lock()
 			defer tokenizer.mu.Unlock()
+			if !tokenizer.coordinator.IsCoordinator(clientID) {
+				return nil
+			}
 			totalBatches, ok := tokenizer.coordinator.ClosingTotal(clientID)
 			if !ok {
 				return fmt.Errorf("closing total of client %q is unknown", clientID)
 			}
-			if err := tokenizer.publishEOF(clientID, totalBatches, tokenizer.coordinator.IsCoordinator(clientID)); err != nil {
+			if err := tokenizer.publishCoordinatedEOF(clientID, totalBatches); err != nil {
 				tokenizer.markError(err)
 				return err
 			}
@@ -157,8 +161,18 @@ func (tokenizer *Tokenizer) handleGatewayMessage(msg middleware.Message) error {
 	}
 
 	if abstractMsg.IsEOF() {
+		if strings.TrimSpace(abstractMsg.ClientID) == "" {
+			slog.Error("Discarding end of input without client_id")
+			return nil
+		}
 		slog.Info("Received end of input", "clientID", abstractMsg.ClientID, "totalBatches", abstractMsg.TotalBatches)
-		err := tokenizer.coordinator.BroadcastWithTotal(abstractMsg.ClientID, abstractMsg.TotalBatches)
+		tokenizer.mu.Lock()
+		err := tokenizer.publishVocabularyEOF(abstractMsg.ClientID, abstractMsg.TotalBatches)
+		tokenizer.mu.Unlock()
+		if err != nil {
+			return fmt.Errorf("publishing Q3 end of input of client %s: %w", abstractMsg.ClientID, err)
+		}
+		err = tokenizer.coordinator.BroadcastWithTotal(abstractMsg.ClientID, abstractMsg.TotalBatches)
 		if errors.Is(err, eofcoordinator.ErrInvalidClose) {
 			slog.Error("Discarding invalid end of input", "clientID", abstractMsg.ClientID, "err", err)
 			return nil

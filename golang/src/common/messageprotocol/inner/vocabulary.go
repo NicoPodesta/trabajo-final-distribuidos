@@ -15,8 +15,8 @@ func SerializeVocabulary(clientID string, batchID uint64, records []VocabularyIt
 	return serializeBatchRecords(clientID, batchID, records)
 }
 
-func SerializeVocabularyEOF(clientID string) (*middleware.Message, error) {
-	return serializeRecordsEOF[VocabularyItem](clientID)
+func SerializeVocabularyEOF(clientID string, totalBatches uint64) (*middleware.Message, error) {
+	return serializeRecordsEOFWithTotal[VocabularyItem](clientID, totalBatches)
 }
 
 func DeserializeVocabulary(message *middleware.Message) (*VocabularyMessage, error) {

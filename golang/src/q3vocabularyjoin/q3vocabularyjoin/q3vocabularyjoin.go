@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"trabajo-final-distribuidos/common/eofcounter"
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/resultpublisher"
@@ -13,19 +12,18 @@ import (
 const vocabularyQueuePrefix = "vocabulary_"
 
 type VocabularyJoinConfig struct {
-	MOMHost         string
-	MOMPort         int
-	JoinID          int
-	TokenizerAmount int
-	Prefetch        int
+	MOMHost  string
+	MOMPort  int
+	JoinID   int
+	Prefetch int
 }
 
 type VocabularyJoin struct {
 	vocabularyQueue  middleware.Middleware
 	queueName        string
 	resultsPublisher *resultpublisher.Publisher
-	wordsByClient    map[string]map[string]*wordPresence
-	eofs             *eofcounter.Counter
+	clients          map[string]*clientVocabulary
+	closedClients    map[string]uint64
 }
 
 func NewVocabularyJoin(config VocabularyJoinConfig) (*VocabularyJoin, error) {
@@ -39,8 +37,8 @@ func NewVocabularyJoin(config VocabularyJoinConfig) (*VocabularyJoin, error) {
 		vocabularyQueue:  queue,
 		queueName:        queueName,
 		resultsPublisher: resultpublisher.New(settings),
-		wordsByClient:    make(map[string]map[string]*wordPresence),
-		eofs:             eofcounter.New(config.TokenizerAmount),
+		clients:          make(map[string]*clientVocabulary),
+		closedClients:    make(map[string]uint64),
 	}, nil
 }
 
@@ -55,9 +53,12 @@ func (join *VocabularyJoin) handleMessage(msg middleware.Message) error {
 
 	switch vocabularyMsg.Type {
 	case inner.MsgData:
-		return join.addVocabulary(vocabularyMsg.ClientID, vocabularyMsg.Records)
+		return join.addVocabulary(vocabularyMsg.ClientID, vocabularyMsg.BatchID, vocabularyMsg.Records)
 	case inner.MsgEOF:
-		return join.handleEndOfInput(vocabularyMsg.ClientID)
+		if vocabularyMsg.TotalBatches == nil {
+			return fmt.Errorf("Q3 vocabulary EOF of client %s has no total_batches", vocabularyMsg.ClientID)
+		}
+		return join.handleEndOfInput(vocabularyMsg.ClientID, *vocabularyMsg.TotalBatches)
 	default:
 		return fmt.Errorf("unexpected Q3 vocabulary message type: %d", vocabularyMsg.Type)
 	}
