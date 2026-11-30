@@ -26,6 +26,10 @@ func loadConfig() (q3vocabularyjoin.VocabularyJoinConfig, error) {
 	if momPort < 1 || momPort > 65535 {
 		return q3vocabularyjoin.VocabularyJoinConfig{}, fmt.Errorf("MOM_PORT must be between 1 and 65535: %d", momPort)
 	}
+	dataDir, err := config.RequiredString("DATA_DIR")
+	if err != nil {
+		return q3vocabularyjoin.VocabularyJoinConfig{}, err
+	}
 	joinID, err := config.OptionalInt("Q3_JOIN_ID", 0)
 	if err != nil {
 		return q3vocabularyjoin.VocabularyJoinConfig{}, err
@@ -40,6 +44,7 @@ func loadConfig() (q3vocabularyjoin.VocabularyJoinConfig, error) {
 	return q3vocabularyjoin.VocabularyJoinConfig{
 		MOMHost:  momHost,
 		MOMPort:  momPort,
+		DataDir:  dataDir,
 		JoinID:   joinID,
 		Prefetch: prefetch,
 	}, nil

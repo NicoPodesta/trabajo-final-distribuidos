@@ -2,66 +2,119 @@ package q3vocabularyjoin
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/resultpublisher"
+	"trabajo-final-distribuidos/common/wal"
 )
 
-const vocabularyQueuePrefix = "vocabulary_"
+const (
+	vocabularyQueuePrefix = "vocabulary_"
+
+	kindQ3Input           byte = 1
+	kindQ3ResultConfirmed byte = 2
+	kindQ3EOFConfirmed    byte = 3
+)
 
 type VocabularyJoinConfig struct {
 	MOMHost  string
 	MOMPort  int
+	DataDir  string
 	JoinID   int
 	Prefetch int
+}
+
+type q3ResultPublisher interface {
+	Publish(clientID string, msg middleware.Message) error
+	Close() error
 }
 
 type VocabularyJoin struct {
 	vocabularyQueue  middleware.Middleware
 	queueName        string
 	joinID           int
-	resultsPublisher *resultpublisher.Publisher
+	resultsPublisher q3ResultPublisher
+	outputStore      *wal.Store
 	clients          map[string]*clientVocabulary
 	closedClients    map[string]uint64
 }
 
 func NewVocabularyJoin(config VocabularyJoinConfig) (*VocabularyJoin, error) {
+	if strings.TrimSpace(config.DataDir) == "" {
+		return nil, fmt.Errorf("DATA_DIR must not be empty")
+	}
+	outputStore, err := wal.Open(filepath.Join(config.DataDir, "wal"))
+	if err != nil {
+		return nil, err
+	}
 	settings := middleware.ConnSettings{Hostname: config.MOMHost, Port: config.MOMPort}
 	queueName := fmt.Sprintf("%s%d", vocabularyQueuePrefix, config.JoinID)
 	queue, err := middleware.CreateQueueWithPrefetchAndRetry(queueName, settings, config.Prefetch)
 	if err != nil {
+		_ = outputStore.Close()
 		return nil, err
 	}
 	return &VocabularyJoin{
 		vocabularyQueue:  queue,
 		queueName:        queueName,
 		joinID:           config.JoinID,
-		resultsPublisher: resultpublisher.New(settings),
+		resultsPublisher: resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout),
+		outputStore:      outputStore,
 		clients:          make(map[string]*clientVocabulary),
 		closedClients:    make(map[string]uint64),
 	}, nil
 }
 
 func (join *VocabularyJoin) handleMessage(msg middleware.Message) error {
-	vocabularyMsg, err := inner.DeserializeVocabulary(&msg)
+	vocabularyMsg, err := decodeVocabularyMessage(msg)
 	if err != nil {
 		return err
-	}
-	if strings.TrimSpace(vocabularyMsg.ClientID) == "" {
-		return fmt.Errorf("Q3 vocabulary message has no client_id")
 	}
 
 	switch vocabularyMsg.Type {
 	case inner.MsgData:
-		return join.addVocabulary(vocabularyMsg.ClientID, vocabularyMsg.BatchID, vocabularyMsg.Records)
+		return join.addVocabulary(msg, vocabularyMsg.ClientID, vocabularyMsg.BatchID, vocabularyMsg.Records)
 	case inner.MsgEOF:
-		if vocabularyMsg.TotalBatches == nil {
-			return fmt.Errorf("Q3 vocabulary EOF of client %s has no total_batches", vocabularyMsg.ClientID)
-		}
-		return join.handleEndOfInput(vocabularyMsg.ClientID, *vocabularyMsg.TotalBatches)
+		return join.handleEndOfInput(msg, vocabularyMsg.ClientID, *vocabularyMsg.TotalBatches)
 	default:
 		return fmt.Errorf("unexpected Q3 vocabulary message type: %d", vocabularyMsg.Type)
 	}
+}
+
+func decodeVocabularyMessage(msg middleware.Message) (*inner.VocabularyMessage, error) {
+	vocabularyMsg, err := inner.DeserializeVocabulary(&msg)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(vocabularyMsg.ClientID) == "" {
+		return nil, fmt.Errorf("Q3 vocabulary message has no client_id")
+	}
+
+	switch vocabularyMsg.Type {
+	case inner.MsgData:
+		if vocabularyMsg.BatchID == 0 {
+			return nil, fmt.Errorf("Q3 vocabulary data of client %s has no batch_id", vocabularyMsg.ClientID)
+		}
+		if vocabularyMsg.TotalBatches != nil {
+			return nil, fmt.Errorf("Q3 vocabulary data of client %s has total_batches", vocabularyMsg.ClientID)
+		}
+		for _, record := range vocabularyMsg.Records {
+			if record.Word == "" || (record.Language != "en" && record.Language != "fr") {
+				return nil, fmt.Errorf("invalid Q3 vocabulary item: %+v", record)
+			}
+		}
+	case inner.MsgEOF:
+		if vocabularyMsg.TotalBatches == nil {
+			return nil, fmt.Errorf("Q3 vocabulary EOF of client %s has no total_batches", vocabularyMsg.ClientID)
+		}
+		if vocabularyMsg.BatchID != 0 || len(vocabularyMsg.Records) != 0 {
+			return nil, fmt.Errorf("Q3 vocabulary EOF of client %s contains data", vocabularyMsg.ClientID)
+		}
+	default:
+		return nil, fmt.Errorf("unexpected Q3 vocabulary message type: %d", vocabularyMsg.Type)
+	}
+	return vocabularyMsg, nil
 }

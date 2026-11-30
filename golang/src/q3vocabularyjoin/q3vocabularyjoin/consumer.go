@@ -11,11 +11,14 @@ import (
 
 func (join *VocabularyJoin) Run(ctx context.Context) (err error) {
 	defer func() {
-		err = errors.Join(err, join.vocabularyQueue.Close(), join.resultsPublisher.Close())
+		err = errors.Join(err, join.vocabularyQueue.Close(), join.resultsPublisher.Close(), join.outputStore.Close())
 	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := join.recover(); err != nil {
 		return err
 	}
 
