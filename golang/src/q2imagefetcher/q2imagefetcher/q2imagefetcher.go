@@ -210,32 +210,32 @@ func (f *Fetcher) confirmOutput(key requestKey) error {
 	return nil
 }
 
-func (f *Fetcher) removeCompletedImage(clientID, requestID string) error {
-	completePath, _ := imageCachePaths(f.imagesDir, clientID, requestID)
-	return removeImageFile(completePath)
+func (f *Fetcher) removeCachedImage(clientID, requestID string) error {
+	completePath, partialPath := imageCachePaths(f.imagesDir, clientID, requestID)
+	if err := errors.Join(removeImageFile(completePath), removeImageFile(partialPath)); err != nil {
+		return err
+	}
+	return syncImageDirectory(f.imagesDir)
 }
 
 func (f *Fetcher) cleanupClient(clientID string, pendingRequestIDs map[string]struct{}) error {
-	requestIDs := make(map[string]bool, len(pendingRequestIDs))
+	requestIDs := make(map[string]struct{}, len(pendingRequestIDs))
 	for requestID := range pendingRequestIDs {
-		requestIDs[requestID] = false
+		requestIDs[requestID] = struct{}{}
 	}
 
 	f.confirmedMu.RLock()
 	for key := range f.confirmedOutputs {
 		if key.clientID == clientID {
-			requestIDs[key.requestID] = true
+			requestIDs[key.requestID] = struct{}{}
 		}
 	}
 	f.confirmedMu.RUnlock()
 
 	var cleanupErr error
-	for requestID, confirmed := range requestIDs {
+	for requestID := range requestIDs {
 		completePath, partialPath := imageCachePaths(f.imagesDir, clientID, requestID)
-		cleanupErr = errors.Join(cleanupErr, removeImageFile(completePath))
-		if confirmed {
-			cleanupErr = errors.Join(cleanupErr, removeImageFile(partialPath))
-		}
+		cleanupErr = errors.Join(cleanupErr, removeImageFile(completePath), removeImageFile(partialPath))
 	}
 	if cleanupErr != nil {
 		return fmt.Errorf("cleaning Q2 image cache of client %q: %w", clientID, cleanupErr)

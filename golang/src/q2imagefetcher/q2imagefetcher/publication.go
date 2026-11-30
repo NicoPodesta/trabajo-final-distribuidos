@@ -65,7 +65,7 @@ func (s *publicationState) removeImage(clientID, imageID string) {
 	}
 }
 
-func (f *Fetcher) publishImages(ctx context.Context, cancel context.CancelCauseFunc, events <-chan pipelineEvent, registry *requestRegistry) error {
+func (f *Fetcher) publishImages(ctx context.Context, cancel context.CancelCauseFunc, events <-chan pipelineEvent, registry *requestRegistry, work *clientWorkTracker) error {
 	state := newPublicationState()
 	var processingErr error
 	for event := range events {
@@ -124,7 +124,18 @@ func (f *Fetcher) publishImages(ctx context.Context, cancel context.CancelCauseF
 				err = f.removeFinishedImage(event)
 				break
 			}
-			err = f.resolveImage(ctx, event, state.clients[event.job.clientID])
+			clientCtx, end, started := work.begin(event.job.clientID)
+			if !started {
+				err = f.removeFinishedImage(event)
+				break
+			}
+			err = f.resolveImage(clientCtx, event, state.clients[event.job.clientID])
+			clientFinished := isClientFinishedCancellation(clientCtx, err)
+			end()
+			if clientFinished {
+				err = f.removeFinishedImage(event)
+				break
+			}
 			if err == nil {
 				registry.complete(requestKey{clientID: event.job.clientID, requestID: event.job.imageID})
 				state.removeImage(event.job.clientID, event.job.imageID)
@@ -225,6 +236,9 @@ func (f *Fetcher) resolveImage(ctx context.Context, event pipelineEvent, state *
 			return err
 		}
 		if err := f.publisher.Publish(event.job.clientID, *msg); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			return err
 		}
 	} else {
@@ -234,9 +248,15 @@ func (f *Fetcher) resolveImage(ctx context.Context, event pipelineEvent, state *
 		}
 		slog.Debug("Published complete image", "clientID", event.job.clientID, "imageID", event.job.imageID)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	key := requestKey{clientID: event.job.clientID, requestID: event.job.imageID}
 	if err := f.confirmOutput(key); err != nil {
 		return fmt.Errorf("persisting confirmed Q2 output: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	// El WAL durable permite confirmar la entrada aunque se pierda la conexión
 	// antes de que RabbitMQ reciba este ACK.

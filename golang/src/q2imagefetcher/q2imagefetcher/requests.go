@@ -51,8 +51,81 @@ type requestRegistry struct {
 	clients map[string]map[string]inner.ImageDownloadRequest
 }
 
+type clientWork struct {
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	active   int
+	stopping bool
+	idle     chan struct{}
+}
+
+type clientWorkTracker struct {
+	parent  context.Context
+	mu      sync.Mutex
+	clients map[string]*clientWork
+}
+
 func newRequestRegistry() *requestRegistry {
 	return &requestRegistry{clients: make(map[string]map[string]inner.ImageDownloadRequest)}
+}
+
+func newClientWorkTracker(parent context.Context) *clientWorkTracker {
+	return &clientWorkTracker{parent: parent, clients: make(map[string]*clientWork)}
+}
+
+func (t *clientWorkTracker) begin(clientID string) (context.Context, func(), bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	work := t.clients[clientID]
+	if work == nil {
+		ctx, cancel := context.WithCancelCause(t.parent)
+		work = &clientWork{ctx: ctx, cancel: cancel, idle: make(chan struct{})}
+		t.clients[clientID] = work
+	}
+	if work.stopping {
+		return work.ctx, nil, false
+	}
+	work.active++
+	return work.ctx, func() { t.end(work) }, true
+}
+
+func (t *clientWorkTracker) end(work *clientWork) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	work.active--
+	if work.stopping && work.active == 0 {
+		close(work.idle)
+	}
+}
+
+func (t *clientWorkTracker) stopAndWait(ctx context.Context, clientID string) error {
+	t.mu.Lock()
+	work := t.clients[clientID]
+	if work == nil {
+		workCtx, cancel := context.WithCancelCause(t.parent)
+		work = &clientWork{ctx: workCtx, cancel: cancel, idle: make(chan struct{})}
+		t.clients[clientID] = work
+	}
+	var stop context.CancelCauseFunc
+	if !work.stopping {
+		work.stopping = true
+		stop = work.cancel
+		if work.active == 0 {
+			close(work.idle)
+		}
+	}
+	idle := work.idle
+	t.mu.Unlock()
+
+	if stop != nil {
+		stop(errClientFinished)
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }
 
 func (r *requestRegistry) register(key requestKey, request inner.ImageDownloadRequest) (bool, error) {
@@ -101,7 +174,7 @@ func (r *requestRegistry) requestIDs(clientID string) []string {
 	return requestIDs
 }
 
-func (f *Fetcher) receiveRequests(ctx context.Context, cancel context.CancelCauseFunc, jobs chan<- downloadJob, events chan<- pipelineEvent, registry *requestRegistry) error {
+func (f *Fetcher) receiveRequests(ctx context.Context, cancel context.CancelCauseFunc, jobs chan<- downloadJob, events chan<- pipelineEvent, registry *requestRegistry, work *clientWorkTracker) error {
 	var processingErr error
 	consumeErr := f.downloadsQueue.StartConsuming(func(msg middleware.Message, ack func(), nack func()) {
 		if ctx.Err() != nil {
@@ -121,7 +194,13 @@ func (f *Fetcher) receiveRequests(ctx context.Context, cancel context.CancelCaus
 			return
 		}
 		if f.tombstones.Has(event.job.clientID) {
-			if err := f.removeCompletedImage(event.job.clientID, event.job.imageID); err != nil {
+			if err := work.stopAndWait(ctx, event.job.clientID); err != nil {
+				processingErr = err
+				cancel(err)
+				nack()
+				return
+			}
+			if err := f.removeCachedImage(event.job.clientID, event.job.imageID); err != nil {
 				processingErr = err
 				cancel(err)
 				nack()

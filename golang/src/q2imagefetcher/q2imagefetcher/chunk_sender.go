@@ -56,6 +56,9 @@ func (f *Fetcher) publishDownloadedImage(ctx context.Context, clientID, imageID 
 			return err
 		}
 		if err := f.publisher.Publish(clientID, *message); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			return fmt.Errorf("publishing chunk %d: %w", seq, err)
 		}
 	}

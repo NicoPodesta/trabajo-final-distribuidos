@@ -150,7 +150,7 @@ make logs
 - Si cae un filtro antes de confirmar la entrada, RabbitMQ reencola el batch y cualquier filtro disponible puede reprocesarlo. El `request_id` estable y el shard fijo conservan el destino de cada pedido; el Gateway y el fetcher descartan las salidas ya completadas.
 - Si cae un fetcher, RabbitMQ reencola los pedidos sin confirmar en su cola fija y el monitor reinicia esa misma réplica. Otro fetcher no toma ese shard: se conserva el destino a cambio de esperar su reinicio.
 - En el reinicio del mismo contenedor, una imagen completa en cache evita repetir el GET y el WAL evita republicar una salida ya confirmada si solo se perdió el ACK de entrada. Una descarga parcial se repite desde cero.
-- Al terminar o abortar una sesión, cada fetcher conserva durante una hora un tombstone del `client_id`, descarta pedidos tardíos y elimina su WAL, deduplicación e imágenes completas conocidas.
+- Al terminar o abortar una sesión, cada fetcher conserva durante una hora un tombstone del `client_id`, cancela su trabajo, espera cualquier confirm en vuelo y elimina su WAL, deduplicación y archivos de imagen conocidos.
 - Esta recuperación cubre caídas de filtros y fetchers dentro de la misma ejecución, mientras siguen vivos el cliente y el Gateway. Si cae el cliente o el Gateway se inicia una sesión nueva desde cero; si se recrea el contenedor del fetcher se pierde su cache y WAL.
 
 ### Q3
