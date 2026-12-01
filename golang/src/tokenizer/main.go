@@ -21,16 +21,6 @@ func loadConfig() (tokenizer.TokenizerConfig, error) {
 		return tokenizer.TokenizerConfig{}, err
 	}
 
-	id, err := config.RequiredInt("TOKENIZER_ID")
-	if err != nil {
-		return tokenizer.TokenizerConfig{}, err
-	}
-
-	amount, err := config.RequiredInt("TOKENIZER_AMOUNT")
-	if err != nil {
-		return tokenizer.TokenizerConfig{}, err
-	}
-
 	wordCounterAmount, err := config.RequiredInt("Q4_WORD_COUNTER_AMOUNT")
 	if err != nil {
 		return tokenizer.TokenizerConfig{}, err
@@ -54,8 +44,6 @@ func loadConfig() (tokenizer.TokenizerConfig, error) {
 	return tokenizer.TokenizerConfig{
 		MOMHost:              momHost,
 		MOMPort:              momPort,
-		TokenizerID:          id,
-		TokenizerAmount:      amount,
 		WordCounterAmount:    wordCounterAmount,
 		AvgPartialAmount:     avgPartialAmount,
 		VocabularyJoinAmount: vocabularyJoinAmount,

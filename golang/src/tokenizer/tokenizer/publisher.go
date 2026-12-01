@@ -62,17 +62,14 @@ func (tokenizer *Tokenizer) publishWordCounts(clientID string, batchID uint64, w
 	return nil
 }
 
-func (tokenizer *Tokenizer) publishVocabularyEOF(clientID string, totalBatches uint64) error {
+func (tokenizer *Tokenizer) publishEOF(clientID string, totalBatches uint64) error {
 	for _, queue := range tokenizer.vocabularyQueues {
 		msg, err := inner.SerializeVocabularyEOF(clientID, totalBatches)
 		if err := send(queue, msg, err); err != nil {
 			return err
 		}
 	}
-	return nil
-}
 
-func (tokenizer *Tokenizer) publishCoordinatedEOF(clientID string, totalBatches uint64) error {
 	for _, queue := range tokenizer.wordCountsQueues {
 		msg, err := inner.SerializeWordCountsEOF(clientID, totalBatches)
 		if err := send(queue, msg, err); err != nil {

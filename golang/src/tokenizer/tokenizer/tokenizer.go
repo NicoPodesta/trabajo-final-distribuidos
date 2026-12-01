@@ -1,14 +1,11 @@
 package tokenizer
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 
-	"trabajo-final-distribuidos/common/eofcoordinator"
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/shutdown"
@@ -20,15 +17,12 @@ const (
 	vocabularyQueuePrefix       = "vocabulary_"
 	historicalCountsQueuePrefix = "historical_counts_"
 	recentArticlesQueueName     = "recent_articles"
-	controlExchangeName         = "tokenizer_control"
 	progressLogInterval         = 1000
 )
 
 type TokenizerConfig struct {
 	MOMHost              string
 	MOMPort              int
-	TokenizerID          int
-	TokenizerAmount      int
 	WordCounterAmount    int
 	AvgPartialAmount     int
 	VocabularyJoinAmount int
@@ -42,7 +36,6 @@ type Tokenizer struct {
 	vocabularyQueues       []middleware.Middleware
 	historicalCountsQueues []middleware.Middleware
 	recentArticlesQueue    middleware.Middleware
-	coordinator            *eofcoordinator.EOFCoordinator
 	mu                     sync.Mutex
 	received               int
 	markError              func(error)
@@ -81,11 +74,6 @@ func NewTokenizer(config TokenizerConfig, markError func(error)) (tokenizer *Tok
 		return nil, err
 	}
 
-	coordinator, err := eofcoordinator.New(controlExchangeName, config.TokenizerID, config.TokenizerAmount, conns.Settings)
-	if err != nil {
-		return nil, err
-	}
-
 	return &Tokenizer{
 		conns:                  conns,
 		abstractsQueue:         abstractsQueue,
@@ -93,55 +81,16 @@ func NewTokenizer(config TokenizerConfig, markError func(error)) (tokenizer *Tok
 		vocabularyQueues:       vocabularyQueues,
 		historicalCountsQueues: historicalCountsQueues,
 		recentArticlesQueue:    recentArticlesQueue,
-		coordinator:            coordinator,
 		markError:              markError,
 	}, nil
 }
 
 func (tokenizer *Tokenizer) Run() error {
 	defer tokenizer.conns.Close()
-	defer func() {
-		if err := tokenizer.coordinator.Close(); err != nil {
-			slog.Error("While closing EOF coordinator", "err", err)
-		}
-	}()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	shutdown.OnSignal(func() {
-		cancel()
 		_ = tokenizer.abstractsQueue.StopConsuming()
-		_ = tokenizer.coordinator.Stop()
 	})
-
-	go func() {
-		if err := tokenizer.coordinator.Start(func(clientID string) error {
-			tokenizer.mu.Lock()
-			defer tokenizer.mu.Unlock()
-			if !tokenizer.coordinator.IsCoordinator(clientID) {
-				return nil
-			}
-			totalBatches, ok := tokenizer.coordinator.ClosingTotal(clientID)
-			if !ok {
-				return fmt.Errorf("closing total of client %q is unknown", clientID)
-			}
-			if err := tokenizer.publishCoordinatedEOF(clientID, totalBatches); err != nil {
-				tokenizer.markError(err)
-				return err
-			}
-			return nil
-		}); err != nil {
-			slog.Error("Control consumer stopped with error", "err", err)
-			tokenizer.markError(err)
-		}
-	}()
-
-	if err := tokenizer.coordinator.WaitReady(ctx); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return nil
-		}
-		return err
-	}
 
 	slog.Info("Consuming abstracts from RabbitMQ...", "queue", abstractsQueueName)
 	return tokenizer.abstractsQueue.StartConsuming(func(msg middleware.Message, ack func(), nack func()) {
@@ -167,18 +116,10 @@ func (tokenizer *Tokenizer) handleGatewayMessage(msg middleware.Message) error {
 		}
 		slog.Info("Received end of input", "clientID", abstractMsg.ClientID, "totalBatches", abstractMsg.TotalBatches)
 		tokenizer.mu.Lock()
-		err := tokenizer.publishVocabularyEOF(abstractMsg.ClientID, abstractMsg.TotalBatches)
+		err := tokenizer.publishEOF(abstractMsg.ClientID, abstractMsg.TotalBatches)
 		tokenizer.mu.Unlock()
 		if err != nil {
-			return fmt.Errorf("publishing Q3 end of input of client %s: %w", abstractMsg.ClientID, err)
-		}
-		err = tokenizer.coordinator.BroadcastWithTotal(abstractMsg.ClientID, abstractMsg.TotalBatches)
-		if errors.Is(err, eofcoordinator.ErrInvalidClose) {
-			slog.Error("Discarding invalid end of input", "clientID", abstractMsg.ClientID, "err", err)
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("broadcasting end of input of client %s: %w", abstractMsg.ClientID, err)
+			return fmt.Errorf("publishing end of input of client %s: %w", abstractMsg.ClientID, err)
 		}
 		return nil
 	}
@@ -197,9 +138,6 @@ func (tokenizer *Tokenizer) handleGatewayMessage(msg middleware.Message) error {
 		return err
 	}
 
-	if err := tokenizer.coordinator.OnBatchProcessed(abstractMsg.ClientID); err != nil {
-		slog.Error("While counting processed batch", "err", err)
-	}
 	return nil
 }
 
