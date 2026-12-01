@@ -23,7 +23,11 @@ func (join *VocabularyJoin) Run(ctx context.Context) (err error) {
 	if err := join.recover(); err != nil {
 		return err
 	}
-	controlListener, err := control.Start(join.settings, fmt.Sprintf("q3_vocabulary_join_%d", join.joinID), join.forget, cancel)
+	markError := func(err error) {
+		join.markError(err)
+		cancel(err)
+	}
+	controlListener, err := control.Start(join.settings, fmt.Sprintf("q3_vocabulary_join_%d", join.joinID), join.forget, markError)
 	if err != nil {
 		return err
 	}
@@ -46,7 +50,7 @@ func (join *VocabularyJoin) Run(ctx context.Context) (err error) {
 			return
 		}
 		if processingErr = join.handleMessage(msg); processingErr != nil {
-			cancel(processingErr)
+			markError(processingErr)
 			nack()
 			return
 		}

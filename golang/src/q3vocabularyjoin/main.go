@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"trabajo-final-distribuidos/common/config"
+	"trabajo-final-distribuidos/common/healthcheck"
 	"trabajo-final-distribuidos/common/logger"
 	"trabajo-final-distribuidos/q3vocabularyjoin/q3vocabularyjoin"
 )
@@ -64,7 +65,13 @@ func run() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	worker, err := q3vocabularyjoin.NewVocabularyJoin(workerConfig)
+	healthSrv, err := healthcheck.StartFromEnv()
+	if err != nil {
+		slog.Error("While starting Q3 vocabulary join healthcheck server", "err", err)
+		return 1
+	}
+	defer healthSrv.CloseAndLog()
+	worker, err := q3vocabularyjoin.NewVocabularyJoin(workerConfig, healthSrv.MarkError)
 	if err != nil {
 		slog.Error("While initializing Q3 vocabulary join", "err", err)
 		return 1

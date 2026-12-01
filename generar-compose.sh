@@ -172,7 +172,8 @@ monitor() {
   local q1_filter_count=$8
   local q2_filter_count=$9
   local q2_fetcher_count=${10}
-  local total_monitors=${11}
+  local q3_join_count=${11}
+  local total_monitors=${12}
 
   local peers=()
   for mon_id in $(seq 0 $((total_monitors - 1))); do
@@ -208,6 +209,9 @@ monitor() {
   targets+=("q4_top20_merger")
   for tokenizer_id in $(seq 0 $((tokenizer_count - 1))); do
     targets+=("tokenizer_${tokenizer_id}")
+  done
+  for join_id in $(seq 0 $((q3_join_count - 1))); do
+    targets+=("q3_vocabulary_join_${join_id}")
   done
   for partial_id in $(seq 0 $((q5_avg_partial_count - 1))); do
     targets+=("q5_avg_partial_${partial_id}")
@@ -319,7 +323,7 @@ YAML
   done
 
   for id in $(seq 0 $((monitor_count - 1))); do
-    monitor "$id" "$lb_count" "$gateway_count" "$q4_counter_count" "$tokenizer_count" "$q5_avg_partial_count" "$q5_filter_count" "$q1_filter_count" "$q2_filter_count" "$q2_fetcher_count" "$monitor_count"
+    monitor "$id" "$lb_count" "$gateway_count" "$q4_counter_count" "$tokenizer_count" "$q5_avg_partial_count" "$q5_filter_count" "$q1_filter_count" "$q2_filter_count" "$q2_fetcher_count" "$q3_join_count" "$monitor_count"
   done
 
   for id in $(seq 0 $((q1_filter_count - 1))); do
@@ -337,7 +341,7 @@ YAML
   done
 
   for id in $(seq 0 $((q3_join_count - 1))); do
-    stateful_worker "q3_vocabulary_join_${id}" q3vocabularyjoin "Q3_JOIN_ID=${id}" "Q3_JOIN_PREFETCH=20"
+    stateful_worker "q3_vocabulary_join_${id}" q3vocabularyjoin "Q3_JOIN_ID=${id}" "Q3_JOIN_PREFETCH=20" "HEALTH_PORT=9090"
   done
   for id in $(seq 0 $((q5_avg_partial_count - 1))); do
     stateful_worker "q5_avg_partial_${id}" q5avgpartial "Q5_AVG_PARTIAL_ID=${id}" "Q5_AVG_PARTIAL_AMOUNT=${q5_avg_partial_count}" "Q5_AVG_PARTIAL_PREFETCH=20" "HEALTH_PORT=9090"

@@ -47,9 +47,13 @@ type VocabularyJoin struct {
 	tombstones       *tombstone.Set
 	clients          map[string]*clientVocabulary
 	mu               sync.Mutex
+	markError        func(error)
 }
 
-func NewVocabularyJoin(config VocabularyJoinConfig) (*VocabularyJoin, error) {
+func NewVocabularyJoin(config VocabularyJoinConfig, markError func(error)) (*VocabularyJoin, error) {
+	if markError == nil {
+		markError = func(error) {}
+	}
 	if strings.TrimSpace(config.DataDir) == "" {
 		return nil, fmt.Errorf("DATA_DIR must not be empty")
 	}
@@ -79,6 +83,7 @@ func NewVocabularyJoin(config VocabularyJoinConfig) (*VocabularyJoin, error) {
 		outputStore:      outputStore,
 		tombstones:       tombstones,
 		clients:          make(map[string]*clientVocabulary),
+		markError:        markError,
 	}, nil
 }
 
