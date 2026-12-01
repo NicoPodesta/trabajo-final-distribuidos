@@ -65,6 +65,10 @@ func NewGateway(config GatewayConfig) (gw *Gateway, err error) {
 	if config.Q2FetcherAmount < 1 {
 		return nil, fmt.Errorf("Q2 fetcher amount must be positive")
 	}
+	q3JoinAmount := config.ExpectedEOFs[inner.Q3]
+	if q3JoinAmount < 1 {
+		return nil, fmt.Errorf("Q3 join amount must be positive")
+	}
 	if config.ResultsPrefetch <= 0 {
 		config.ResultsPrefetch = defaultResultsPrefetch
 	}
@@ -137,6 +141,12 @@ func NewGateway(config GatewayConfig) (gw *Gateway, err error) {
 		replica := fmt.Sprintf("q2_image_fetcher_%d", fetcherID)
 		if err := control.Declare(settings, replica); err != nil {
 			return nil, fmt.Errorf("declaring Q2 control queue for image fetcher %d: %w", fetcherID, err)
+		}
+	}
+	for joinID := 0; joinID < q3JoinAmount; joinID++ {
+		replica := fmt.Sprintf("q3_vocabulary_join_%d", joinID)
+		if err := control.Declare(settings, replica); err != nil {
+			return nil, fmt.Errorf("declaring Q3 control queue for vocabulary join %d: %w", joinID, err)
 		}
 	}
 

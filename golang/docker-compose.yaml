@@ -575,6 +575,7 @@ services:
     - Q3_JOIN_ID=0
     - Q3_JOIN_PREFETCH=20
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q3_vocabulary_join_0_data:/data
@@ -593,6 +594,7 @@ services:
     - Q3_JOIN_ID=1
     - Q3_JOIN_PREFETCH=20
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q3_vocabulary_join_1_data:/data
@@ -611,6 +613,7 @@ services:
     - Q3_JOIN_ID=2
     - Q3_JOIN_PREFETCH=20
     - DATA_DIR=/data
+    - TOMBSTONE_TTL=1h
     - LOG_LEVEL=info
     volumes:
     - q3_vocabulary_join_2_data:/data

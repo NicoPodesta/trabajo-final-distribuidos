@@ -276,12 +276,6 @@ YAML
   echo
 }
 
-persistent_worker() {
-  local data_volume="$1_data"
-  data_volumes+=("$data_volume")
-  worker "$@" "DATA_DIR=/data"
-}
-
 stateful_worker() {
   local data_volume="$1_data"
   data_volumes+=("$data_volume")
@@ -343,7 +337,7 @@ YAML
   done
 
   for id in $(seq 0 $((q3_join_count - 1))); do
-    persistent_worker "q3_vocabulary_join_${id}" q3vocabularyjoin "Q3_JOIN_ID=${id}" "Q3_JOIN_PREFETCH=20"
+    stateful_worker "q3_vocabulary_join_${id}" q3vocabularyjoin "Q3_JOIN_ID=${id}" "Q3_JOIN_PREFETCH=20"
   done
   for id in $(seq 0 $((q5_avg_partial_count - 1))); do
     stateful_worker "q5_avg_partial_${id}" q5avgpartial "Q5_AVG_PARTIAL_ID=${id}" "Q5_AVG_PARTIAL_AMOUNT=${q5_avg_partial_count}" "Q5_AVG_PARTIAL_PREFETCH=20" "HEALTH_PORT=9090"

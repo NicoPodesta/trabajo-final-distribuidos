@@ -2,12 +2,16 @@ package q3vocabularyjoin
 
 import (
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
 	"trabajo-final-distribuidos/common/resultpublisher"
+	"trabajo-final-distribuidos/common/tombstone"
 	"trabajo-final-distribuidos/common/wal"
 )
 
@@ -20,11 +24,12 @@ const (
 )
 
 type VocabularyJoinConfig struct {
-	MOMHost  string
-	MOMPort  int
-	DataDir  string
-	JoinID   int
-	Prefetch int
+	MOMHost      string
+	MOMPort      int
+	DataDir      string
+	TombstoneTTL time.Duration
+	JoinID       int
+	Prefetch     int
 }
 
 type q3ResultPublisher interface {
@@ -33,13 +38,15 @@ type q3ResultPublisher interface {
 }
 
 type VocabularyJoin struct {
+	settings         middleware.ConnSettings
 	vocabularyQueue  middleware.Middleware
 	queueName        string
 	joinID           int
 	resultsPublisher q3ResultPublisher
 	outputStore      *wal.Store
+	tombstones       *tombstone.Set
 	clients          map[string]*clientVocabulary
-	closedClients    map[string]uint64
+	mu               sync.Mutex
 }
 
 func NewVocabularyJoin(config VocabularyJoinConfig) (*VocabularyJoin, error) {
@@ -50,21 +57,28 @@ func NewVocabularyJoin(config VocabularyJoinConfig) (*VocabularyJoin, error) {
 	if err != nil {
 		return nil, err
 	}
-	settings := middleware.ConnSettings{Hostname: config.MOMHost, Port: config.MOMPort}
-	queueName := fmt.Sprintf("%s%d", vocabularyQueuePrefix, config.JoinID)
-	queue, err := middleware.CreateQueueWithPrefetchAndRetry(queueName, settings, config.Prefetch)
+	tombstones, err := tombstone.Open(filepath.Join(config.DataDir, "tombstones.log"), config.TombstoneTTL)
 	if err != nil {
 		_ = outputStore.Close()
 		return nil, err
 	}
+	settings := middleware.ConnSettings{Hostname: config.MOMHost, Port: config.MOMPort}
+	queueName := fmt.Sprintf("%s%d", vocabularyQueuePrefix, config.JoinID)
+	queue, err := middleware.CreateQueueWithPrefetchAndRetry(queueName, settings, config.Prefetch)
+	if err != nil {
+		_ = tombstones.Close()
+		_ = outputStore.Close()
+		return nil, err
+	}
 	return &VocabularyJoin{
+		settings:         settings,
 		vocabularyQueue:  queue,
 		queueName:        queueName,
 		joinID:           config.JoinID,
 		resultsPublisher: resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout),
 		outputStore:      outputStore,
+		tombstones:       tombstones,
 		clients:          make(map[string]*clientVocabulary),
-		closedClients:    make(map[string]uint64),
 	}, nil
 }
 
@@ -72,6 +86,13 @@ func (join *VocabularyJoin) handleMessage(msg middleware.Message) error {
 	vocabularyMsg, err := decodeVocabularyMessage(msg)
 	if err != nil {
 		return err
+	}
+
+	join.mu.Lock()
+	defer join.mu.Unlock()
+	if join.tombstones.Has(vocabularyMsg.ClientID) {
+		slog.Debug("Discarding Q3 vocabulary message of a finished client", "clientID", vocabularyMsg.ClientID)
+		return nil
 	}
 
 	switch vocabularyMsg.Type {

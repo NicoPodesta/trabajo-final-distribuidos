@@ -143,12 +143,6 @@ func (join *VocabularyJoin) client(clientID string) *clientVocabulary {
 }
 
 func (join *VocabularyJoin) addVocabulary(msg middleware.Message, clientID string, batchID uint64, records []inner.VocabularyItem) error {
-	if closedTotal, closed := join.closedClients[clientID]; closed {
-		if batchID > closedTotal {
-			return fmt.Errorf("Q3 batch_id %d exceeds total_batches %d", batchID, closedTotal)
-		}
-		return nil
-	}
 	state := join.client(clientID)
 	if state.totalKnown && batchID > state.totalBatches {
 		return fmt.Errorf("Q3 batch_id %d exceeds total_batches %d", batchID, state.totalBatches)
@@ -169,12 +163,6 @@ func (join *VocabularyJoin) addVocabulary(msg middleware.Message, clientID strin
 }
 
 func (join *VocabularyJoin) handleEndOfInput(msg middleware.Message, clientID string, totalBatches uint64) error {
-	if closedTotal, closed := join.closedClients[clientID]; closed {
-		if closedTotal != totalBatches {
-			return fmt.Errorf("contradictory Q3 total_batches: got %d after %d", totalBatches, closedTotal)
-		}
-		return nil
-	}
 	state := join.client(clientID)
 	if err := state.validateTotal(totalBatches); err != nil {
 		return err
@@ -246,8 +234,23 @@ func (join *VocabularyJoin) finishIfReady(clientID string, state *clientVocabula
 	}
 	state.eofConfirmed = true
 	slog.Info("Published Q3 EOF", "clientID", clientID, "batches", state.totalBatches, "distinctWords", len(state.words))
+	return join.forgetLocked(clientID)
+}
+
+func (join *VocabularyJoin) forget(clientID string) error {
+	join.mu.Lock()
+	defer join.mu.Unlock()
+	return join.forgetLocked(clientID)
+}
+
+func (join *VocabularyJoin) forgetLocked(clientID string) error {
+	if err := join.tombstones.Add(clientID); err != nil {
+		return fmt.Errorf("persisting Q3 tombstone of client %q: %w", clientID, err)
+	}
 	delete(join.clients, clientID)
-	join.closedClients[clientID] = state.totalBatches
+	if err := join.outputStore.Remove(clientID); err != nil {
+		return fmt.Errorf("removing Q3 WAL of client %q: %w", clientID, err)
+	}
 	return nil
 }
 
@@ -258,6 +261,13 @@ func (join *VocabularyJoin) recover() error {
 	}
 	sort.Strings(clientIDs)
 	for _, clientID := range clientIDs {
+		if join.tombstones.Has(clientID) {
+			if err := join.outputStore.Remove(clientID); err != nil {
+				return fmt.Errorf("removing tombstoned Q3 client %q: %w", clientID, err)
+			}
+			slog.Info("Removed tombstoned Q3 client WAL", "clientID", clientID)
+			continue
+		}
 		state := newClientVocabulary()
 		join.clients[clientID] = state
 		records := 0
@@ -278,14 +288,15 @@ func (join *VocabularyJoin) recover() error {
 
 		pending := len(state.pendingResults)
 		if state.eofConfirmed {
-			delete(join.clients, clientID)
-			join.closedClients[clientID] = state.totalBatches
+			if err := join.forgetLocked(clientID); err != nil {
+				return fmt.Errorf("finishing recovered Q3 client %q: %w", clientID, err)
+			}
 		} else if err := join.flushAndFinish(clientID, state); err != nil {
 			return fmt.Errorf("recovering Q3 client %q: %w", clientID, err)
 		}
-		_, closed := join.closedClients[clientID]
+		_, active := join.clients[clientID]
 		slog.Info("Recovered Q3 client from WAL", "clientID", clientID, "records", records,
-			"pendingResults", pending, "closed", closed)
+			"pendingResults", pending, "finished", !active)
 	}
 	return nil
 }

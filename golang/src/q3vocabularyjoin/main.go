@@ -30,6 +30,10 @@ func loadConfig() (q3vocabularyjoin.VocabularyJoinConfig, error) {
 	if err != nil {
 		return q3vocabularyjoin.VocabularyJoinConfig{}, err
 	}
+	tombstoneTTL, err := config.RequiredDuration("TOMBSTONE_TTL")
+	if err != nil {
+		return q3vocabularyjoin.VocabularyJoinConfig{}, err
+	}
 	joinID, err := config.OptionalInt("Q3_JOIN_ID", 0)
 	if err != nil {
 		return q3vocabularyjoin.VocabularyJoinConfig{}, err
@@ -42,11 +46,12 @@ func loadConfig() (q3vocabularyjoin.VocabularyJoinConfig, error) {
 		return q3vocabularyjoin.VocabularyJoinConfig{}, err
 	}
 	return q3vocabularyjoin.VocabularyJoinConfig{
-		MOMHost:  momHost,
-		MOMPort:  momPort,
-		DataDir:  dataDir,
-		JoinID:   joinID,
-		Prefetch: prefetch,
+		MOMHost:      momHost,
+		MOMPort:      momPort,
+		DataDir:      dataDir,
+		TombstoneTTL: tombstoneTTL,
+		JoinID:       joinID,
+		Prefetch:     prefetch,
 	}, nil
 }
 

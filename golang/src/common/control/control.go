@@ -2,6 +2,7 @@ package control
 
 import (
 	"log/slog"
+	"time"
 
 	"trabajo-final-distribuidos/common/messageprotocol/inner"
 	"trabajo-final-distribuidos/common/middleware"
@@ -54,7 +55,14 @@ func Start(settings middleware.ConnSettings, replica string, forget func(clientI
 }
 
 func (listener *Listener) Close() error {
-	_ = listener.consumer.StopConsuming()
-	<-listener.done
-	return listener.consumer.Close()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		_ = listener.consumer.StopConsuming()
+		select {
+		case <-listener.done:
+			return listener.consumer.Close()
+		case <-ticker.C:
+		}
+	}
 }

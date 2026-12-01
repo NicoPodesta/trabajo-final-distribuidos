@@ -3,24 +3,33 @@ package q3vocabularyjoin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
+	"trabajo-final-distribuidos/common/control"
 	"trabajo-final-distribuidos/common/middleware"
 )
 
 func (join *VocabularyJoin) Run(ctx context.Context) (err error) {
 	defer func() {
-		err = errors.Join(err, join.vocabularyQueue.Close(), join.resultsPublisher.Close(), join.outputStore.Close())
+		err = errors.Join(err, join.vocabularyQueue.Close(), join.resultsPublisher.Close(), join.outputStore.Close(), join.tombstones.Close())
 	}()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := join.recover(); err != nil {
 		return err
 	}
+	controlListener, err := control.Start(join.settings, fmt.Sprintf("q3_vocabulary_join_%d", join.joinID), join.forget, cancel)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, controlListener.Close())
+	}()
 
 	consumingDone := make(chan struct{})
 	stopperDone := make(chan struct{})
@@ -37,7 +46,7 @@ func (join *VocabularyJoin) Run(ctx context.Context) (err error) {
 			return
 		}
 		if processingErr = join.handleMessage(msg); processingErr != nil {
-			cancel()
+			cancel(processingErr)
 			nack()
 			return
 		}
@@ -49,10 +58,14 @@ func (join *VocabularyJoin) Run(ctx context.Context) (err error) {
 	if processingErr != nil {
 		return processingErr
 	}
+	cause := context.Cause(ctx)
+	if cause != nil && !errors.Is(cause, context.Canceled) {
+		return errors.Join(cause, err)
+	}
 	if err != nil {
 		return err
 	}
-	return ctx.Err()
+	return cause
 }
 
 func (join *VocabularyJoin) stopOnCancellation(ctx context.Context, consumingDone <-chan struct{}) {
