@@ -12,7 +12,16 @@ down:
 .PHONY: down
 
 logs:
-	docker compose -f docker-compose.yaml logs
+	@if [ -n "$(NODO)" ]; then \
+		services=$$(docker compose -f docker-compose.yaml config --services | grep "^$(NODO)"); \
+		if [ -z "$$services" ]; then \
+			echo "No se encontraron servicios con prefijo '$(NODO)'" >&2; \
+			exit 1; \
+		fi; \
+		docker compose -f docker-compose.yaml logs --follow $$services; \
+	else \
+		docker compose -f docker-compose.yaml logs --follow; \
+	fi
 .PHONY: logs
 
 switch:
