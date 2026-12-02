@@ -137,12 +137,35 @@ make logs
 
 #### Descargadores y publicación
 
-- Cada fetcher usa tres descargadores por defecto, configurables. Toman pedidos de un canal compartido: cada pedido lo descarga uno, mientras el publicador puede enviar otra imagen.
+- Cada fetcher usa un descargador por defecto, configurable. Toma pedidos de un canal compartido, mientras el publicador puede enviar otra imagen. Con tres réplicas de Q2, el despliegue estándar realiza como máximo tres descargas HTTP simultáneas y reparte uniformemente hasta 60 inicios por minuto entre los fetchers.
 - Descargan a un archivo parcial y lo renombran al completarlo. El publicador recibe la ruta y los metadatos; las imágenes no se pasan completas por memoria.
 - El publicador envía fragmentos de hasta 64 KiB, registra la salida confirmada en el WAL, confirma el pedido y borra la imagen local. Esa confirmación indica publicación en RabbitMQ, no que el cliente ya la guardó.
 - Cada descarga tiene un presupuesto total de cinco segundos y hasta tres reintentos. Solo se reintentan errores transitorios de red, HTTP 408 y HTTP 429; los 404 y 5xx no se reintentan.
 - Si falla el origen, se publican `request_id`, nombre, URL y una causa estable (`http_404`, `http_429`, `request_error`, etc.). El warning del fetcher incluye `errorKind`; los errores internos detienen el fetcher, limpian temporales y rechazan el trabajo pendiente.
 - El cliente guarda los fragmentos en un archivo parcial y lo convierte en imagen completa al recibir el último. `q2_results.csv` agrega `status` y `error_kind`: un éxito usa `downloaded` y su ruta; un fallo usa `failed`, deja `file` vacío y conserva la causa. Al cerrar elimina las incompletas y avisa si el EOF final llegó con imágenes pendientes.
+
+##### Prueba opcional con Wikimedia Enterprise
+
+Enterprise está desactivado por defecto. Para probarlo sin guardar el access token en el repositorio ni escribirlo en el historial de la terminal, se lo carga interactivamente en una variable de entorno:
+
+```bash
+cd golang
+read -rsp "Wikimedia Enterprise access token: " WIKIMEDIA_ENTERPRISE_ACCESS_TOKEN; echo
+export WIKIMEDIA_ENTERPRISE_ACCESS_TOKEN
+export WIKIMEDIA_ENTERPRISE_ENABLED=true
+make up
+```
+
+Compose copia `WIKIMEDIA_ENTERPRISE_ACCESS_TOKEN` al entorno de los tres fetchers. El proceso la lee al iniciar y la usa solamente en el header `Authorization` de Wikimedia Enterprise. Al terminar la ejecución se baja el clúster y se eliminan las variables de la terminal:
+
+```bash
+make down
+unset WIKIMEDIA_ENTERPRISE_ACCESS_TOKEN WIKIMEDIA_ENTERPRISE_ENABLED
+```
+
+Sin `WIKIMEDIA_ENTERPRISE_ENABLED=true`, Enterprise permanece apagado y el token no es obligatorio. Si se lo activa sin definir `WIKIMEDIA_ENTERPRISE_ACCESS_TOKEN`, los fetchers fallan al iniciar con un error de configuración. Esta activación no modifica `Q2_DOWNLOAD_WORKERS`: el escenario estándar sigue usando tres fetchers con un descargador cada uno.
+
+La variable evita guardar la credencial en el repositorio, pero un usuario con acceso a Docker puede verla mediante `docker inspect` o `docker compose config`. Por eso no debe escribirse directamente en un comando, agregarse a `docker-compose.yaml`, guardarse en un `.env` versionado ni imprimirse en logs.
 
 #### Recuperación ante caídas
 

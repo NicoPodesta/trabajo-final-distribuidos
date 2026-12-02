@@ -21,6 +21,7 @@ const (
 	downloadBudget      = 5 * time.Second
 	downloadMaxAttempts = 4
 	downloadRetryDelay  = 1 * time.Second
+	wikimediaUserAgent  = "TrabajoFinalDistribuidosBot/1.0 (https://github.com/NicoPodesta/trabajo-final-distribuidos) Go-http-client/1.1"
 )
 
 var errImageNotFound = errors.New("image not found")
@@ -49,7 +50,7 @@ type imageFileWriter struct {
 }
 
 // Reutiliza una imagen completa o intenta descargarla sin límite de tamaño.
-func DownloadImage(ctx context.Context, imagesDir, clientID, imageID, imageRef string) (*DownloadedImage, error) {
+func DownloadImage(ctx context.Context, imagesDir, clientID, imageID, imageRef string, waitForStart func(context.Context) error) (*DownloadedImage, error) {
 	if strings.TrimSpace(imagesDir) == "" {
 		return nil, fmt.Errorf("image download requires an images directory")
 	}
@@ -73,6 +74,14 @@ func DownloadImage(ctx context.Context, imagesDir, clientID, imageID, imageRef s
 		}
 		if err := downloadCtx.Err(); err != nil {
 			return nil, fmt.Errorf("%w: download budget exhausted: %w", errImageSource, err)
+		}
+		if attempt > 1 {
+			if err := waitForStart(downloadCtx); err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
+				return nil, fmt.Errorf("%w: download budget exhausted: %w", errImageSource, err)
+			}
 		}
 		var image *DownloadedImage
 		image, err = downloadImageAttempt(downloadCtx, imageRef, partialPath, completePath, imagesDir)
@@ -135,7 +144,7 @@ func downloadImageAttempt(ctx context.Context, imageRef, partialPath, completePa
 		return nil, withImageErrorKind(imageErrorMissingHost,
 			fmt.Errorf("%w: image URL has no host", errImageSource))
 	}
-	request.Header.Set("User-Agent", "trabajo-final-distribuidos")
+	request.Header.Set("User-Agent", wikimediaUserAgent)
 	client := http.Client{}
 	response, err := client.Do(request)
 	if err != nil {

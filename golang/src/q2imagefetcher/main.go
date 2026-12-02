@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"trabajo-final-distribuidos/common/config"
@@ -56,6 +57,14 @@ func loadConfig() (q2imagefetcher.FetcherConfig, error) {
 	if err != nil {
 		return q2imagefetcher.FetcherConfig{}, err
 	}
+	enterpriseEnabled, err := strconv.ParseBool(config.OptionalString("WIKIMEDIA_ENTERPRISE_ENABLED", "false"))
+	if err != nil {
+		return q2imagefetcher.FetcherConfig{}, fmt.Errorf("invalid WIKIMEDIA_ENTERPRISE_ENABLED: %w", err)
+	}
+	enterpriseToken, err := loadEnterpriseToken(enterpriseEnabled)
+	if err != nil {
+		return q2imagefetcher.FetcherConfig{}, err
+	}
 
 	return q2imagefetcher.FetcherConfig{
 		MOMHost:            momHost,
@@ -67,7 +76,16 @@ func loadConfig() (q2imagefetcher.FetcherConfig, error) {
 		FetcherID:          fetcherID,
 		FetcherAmount:      fetcherAmount,
 		TombstoneTTL:       tombstoneTTL,
+		EnterpriseEnabled:  enterpriseEnabled,
+		EnterpriseToken:    enterpriseToken,
 	}, nil
+}
+
+func loadEnterpriseToken(enabled bool) (string, error) {
+	if !enabled {
+		return "", nil
+	}
+	return config.RequiredString("WIKIMEDIA_ENTERPRISE_ACCESS_TOKEN")
 }
 
 func run() int {
