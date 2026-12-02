@@ -23,13 +23,15 @@ const (
 type Log struct {
 	mu       sync.Mutex
 	clientID string
+	dir      string
+	gen      uint64
 	file     *os.File
 	offset   int64
 	closed   bool
 	broken   error
 }
 
-func openLog(path, clientID string, replay func(Record) error) (*Log, error) {
+func openLog(path, clientID, dir string, gen uint64, replay func(Record) error) (*Log, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("opening WAL of client %q: %w", clientID, err)
@@ -40,7 +42,7 @@ func openLog(path, clientID string, replay func(Record) error) (*Log, error) {
 		_ = file.Close()
 		return nil, err
 	}
-	return &Log{clientID: clientID, file: file, offset: offset}, nil
+	return &Log{clientID: clientID, dir: dir, gen: gen, file: file, offset: offset}, nil
 }
 
 func scan(file *os.File, clientID string, replay func(Record) error) (int64, error) {

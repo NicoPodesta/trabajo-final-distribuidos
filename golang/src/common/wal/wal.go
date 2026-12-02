@@ -60,6 +60,10 @@ func (store *Store) Clients() ([]string, error) {
 }
 
 func (store *Store) Log(clientID string, replay func(Record) error) (*Log, error) {
+	return store.OpenLog(clientID, nil, replay)
+}
+
+func (store *Store) OpenLog(clientID string, loadSnapshot func([]byte) error, replay func(Record) error) (*Log, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 
@@ -71,8 +75,28 @@ func (store *Store) Log(clientID string, replay func(Record) error) (*Log, error
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("creating WAL directory of client %q: %w", clientID, err)
 	}
-	log, err := openLog(filepath.Join(dir, logFileName), clientID, replay)
+
+	gen, err := resolveGeneration(dir)
 	if err != nil {
+		return nil, err
+	}
+	if gen > 0 && loadSnapshot != nil {
+		snapData, err := os.ReadFile(filepath.Join(dir, snapshotNameForGen(gen)))
+		if err != nil {
+			return nil, fmt.Errorf("reading snapshot of client %q: %w", clientID, err)
+		}
+		if err := loadSnapshot(snapData); err != nil {
+			return nil, fmt.Errorf("restoring snapshot of client %q: %w", clientID, err)
+		}
+	}
+
+	logPath := filepath.Join(dir, logNameForGen(gen))
+	log, err := openLog(logPath, clientID, dir, gen, replay)
+	if err != nil {
+		return nil, err
+	}
+	if err := cleanupOldGenerations(dir, gen); err != nil {
+		_ = log.Close()
 		return nil, err
 	}
 	if err := errors.Join(syncDir(dir), syncDir(store.dir)); err != nil {
@@ -124,7 +148,7 @@ func syncDir(path string) error {
 }
 
 func OpenFile(path string, replay func(Record) error) (*Log, error) {
-	return openLog(path, path, replay)
+	return openLog(path, path, "", 0, replay)
 }
 
 func SyncDir(path string) error {

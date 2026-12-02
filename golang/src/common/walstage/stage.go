@@ -25,11 +25,14 @@ type Update interface {
 }
 
 type Handlers[U Update, R any] struct {
-	Decode      func(msg middleware.Message) (U, error)
-	IsDuplicate func(update U) bool
-	Apply       func(update U) (R, bool)
-	Publish     func(clientID string, result R) error
-	Discard     func(clientID string)
+	Decode           func(msg middleware.Message) (U, error)
+	IsDuplicate      func(update U) bool
+	Apply            func(update U) (R, bool)
+	Publish          func(clientID string, result R) error
+	Discard          func(clientID string)
+	SnapshotInterval int
+	Snapshot         func(clientID string) ([]byte, error)
+	Restore          func(clientID string, data []byte) error
 }
 
 type Stage[U Update, R any] struct {
@@ -38,6 +41,7 @@ type Stage[U Update, R any] struct {
 	store      *wal.Store
 	tombstones *tombstone.Set
 	handlers   Handlers[U, R]
+	walRecords map[string]int
 }
 
 func Open[U Update, R any](dataDir, name string, tombstoneTTL time.Duration, handlers Handlers[U, R]) (*Stage[U, R], error) {
@@ -50,7 +54,13 @@ func Open[U Update, R any](dataDir, name string, tombstoneTTL time.Duration, han
 		_ = store.Close()
 		return nil, err
 	}
-	return &Stage[U, R]{name: name, store: store, tombstones: tombstones, handlers: handlers}, nil
+	return &Stage[U, R]{
+		name:       name,
+		store:      store,
+		tombstones: tombstones,
+		handlers:   handlers,
+		walRecords: make(map[string]int),
+	}, nil
 }
 
 func (stage *Stage[U, R]) Close() error {
@@ -84,10 +94,31 @@ func (stage *Stage[U, R]) Handle(msg middleware.Message) error {
 	}
 
 	result, closed := stage.handlers.Apply(received)
-	if !closed {
+	if closed {
+		delete(stage.walRecords, received.Client())
+		return stage.emit(received.Client(), result)
+	}
+	return stage.saveSnapshot(received.Client(), log)
+}
+
+func (stage *Stage[U, R]) saveSnapshot(clientID string, log *wal.Log) error {
+	if stage.handlers.Snapshot == nil || stage.handlers.SnapshotInterval <= 0 {
 		return nil
 	}
-	return stage.emit(received.Client(), result)
+	stage.walRecords[clientID]++
+	if stage.walRecords[clientID] < stage.handlers.SnapshotInterval {
+		return nil
+	}
+	data, err := stage.handlers.Snapshot(clientID)
+	if err != nil {
+		return err
+	}
+	if err := log.SaveSnapshot(data); err != nil {
+		return err
+	}
+	stage.walRecords[clientID] = 0
+	slog.Info("Saved WAL snapshot", "stage", stage.name, "clientID", clientID, "bytes", len(data))
+	return nil
 }
 
 func (stage *Stage[U, R]) Forget(clientID string) error {
@@ -97,6 +128,7 @@ func (stage *Stage[U, R]) Forget(clientID string) error {
 	if err := stage.tombstones.Add(clientID); err != nil {
 		return err
 	}
+	delete(stage.walRecords, clientID)
 	stage.handlers.Discard(clientID)
 	return stage.store.Remove(clientID)
 }

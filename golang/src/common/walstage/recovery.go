@@ -9,9 +9,10 @@ import (
 )
 
 type replayed[R any] struct {
-	closed  *R
-	emitted bool
-	records int
+	closed      *R
+	emitted     bool
+	records     int
+	hasSnapshot bool
 }
 
 func (stage *Stage[U, R]) Recover() error {
@@ -43,7 +44,15 @@ func (stage *Stage[U, R]) Recover() error {
 
 func (stage *Stage[U, R]) replay(clientID string) (replayed[R], error) {
 	var result replayed[R]
-	_, err := stage.store.Log(clientID, func(record wal.Record) error {
+	var loadSnapshot func([]byte) error
+	if stage.handlers.Restore != nil {
+		loadSnapshot = func(data []byte) error {
+			result.hasSnapshot = true
+			return stage.handlers.Restore(clientID, data)
+		}
+	}
+
+	_, err := stage.store.OpenLog(clientID, loadSnapshot, func(record wal.Record) error {
 		result.records++
 		switch record.Kind {
 		case kindInput:
@@ -65,16 +74,20 @@ func (stage *Stage[U, R]) replay(clientID string) (replayed[R], error) {
 }
 
 func (stage *Stage[U, R]) finishRecovery(clientID string, result replayed[R]) error {
-	slog.Info("Recovered from WAL", "stage", stage.name, "clientID", clientID, "records", result.records, "emitted", result.emitted)
+	slog.Info("Recovered from WAL", "stage", stage.name, "clientID", clientID,
+		"snapshot", result.hasSnapshot, "records", result.records, "emitted", result.emitted)
 
 	switch {
 	case result.emitted:
+		delete(stage.walRecords, clientID)
 		if err := stage.tombstones.Add(clientID); err != nil {
 			return err
 		}
 		return stage.store.Remove(clientID)
 	case result.closed != nil:
+		delete(stage.walRecords, clientID)
 		return stage.emit(clientID, *result.closed)
 	}
+	stage.walRecords[clientID] = result.records
 	return nil
 }
