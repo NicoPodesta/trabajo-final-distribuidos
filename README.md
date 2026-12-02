@@ -132,7 +132,7 @@ make logs
 
 - Cada fetcher consume únicamente su cola fija. Tiene un receptor de pedidos, varios descargadores y un único publicador trabajando concurrentemente.
 - El receptor registra cada imagen pendiente antes de entregarla a los descargadores. El límite de mensajes sin confirmar es `Q2_MAX_PENDING_REQUESTS`, cuatro por defecto; evita acumular pedidos sin límite, pero no limita los bytes en disco.
-- Cada pedido termina con el último chunk de la imagen o con una fila sin imagen si falló el origen. Ambos resultados conservan el `request_id`; Q2 no publica EOF.
+- Cada pedido termina con el último chunk de la imagen o con una fila de fallo si falló el origen. Ambos resultados conservan el `request_id`; el fallo agrega una categoría estable y Q2 no publica EOF.
 - Al recibir `EndOfRecords`, el Gateway conoce el total `T`. Q2 termina cuando reunió los manifiestos de 1 a `T` y completó exactamente todos los `request_id` declarados. Los resultados y manifiestos repetidos se validan y descartan.
 
 #### Descargadores y publicación
@@ -141,8 +141,8 @@ make logs
 - Descargan a un archivo parcial y lo renombran al completarlo. El publicador recibe la ruta y los metadatos; las imágenes no se pasan completas por memoria.
 - El publicador envía fragmentos de hasta 64 KiB, registra la salida confirmada en el WAL, confirma el pedido y borra la imagen local. Esa confirmación indica publicación en RabbitMQ, no que el cliente ya la guardó.
 - Cada descarga tiene un presupuesto total de cinco segundos y hasta tres reintentos. Solo se reintentan errores transitorios de red, HTTP 408 y HTTP 429; los 404 y 5xx no se reintentan.
-- Si falla el origen, se publica el nombre y la URL para conservar la fila del CSV sin imagen. Los errores internos detienen el fetcher, limpian temporales y rechazan el trabajo pendiente.
-- El cliente guarda los fragmentos en un archivo parcial y lo convierte en imagen completa al recibir el último. Al cerrar elimina las incompletas y avisa si el EOF final llegó con imágenes pendientes.
+- Si falla el origen, se publican `request_id`, nombre, URL y una causa estable (`http_404`, `http_429`, `request_error`, etc.). El warning del fetcher incluye `errorKind`; los errores internos detienen el fetcher, limpian temporales y rechazan el trabajo pendiente.
+- El cliente guarda los fragmentos en un archivo parcial y lo convierte en imagen completa al recibir el último. `q2_results.csv` agrega `status` y `error_kind`: un éxito usa `downloaded` y su ruta; un fallo usa `failed`, deja `file` vacío y conserva la causa. Al cerrar elimina las incompletas y avisa si el EOF final llegó con imágenes pendientes.
 
 #### Recuperación ante caídas
 

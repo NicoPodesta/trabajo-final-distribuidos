@@ -27,9 +27,78 @@ def pares_notebook(ruta):
     return [(clave, int(valor)) for clave, valor in filas[1:]]
 
 
-def filas_q2(ruta):
+def filas_q2_notebook(ruta):
     with open(ruta, newline="", encoding="utf-8") as archivo:
         return [(fila["url"], fila["name"]) for fila in csv.DictReader(archivo)]
+
+
+def filas_q2_sistema(ruta):
+    with open(ruta, newline="", encoding="utf-8") as archivo:
+        reader = csv.DictReader(archivo)
+        columnas = set(reader.fieldnames or [])
+        if not {"image_id", "name", "url", "file"}.issubset(columnas):
+            raise KeyError("faltan columnas base de Q2")
+        tiene_estado = "status" in columnas
+        tiene_error = "error_kind" in columnas
+        if tiene_estado != tiene_error:
+            raise KeyError("status y error_kind deben aparecer juntos")
+
+        filas = []
+        for fila in reader:
+            archivo_imagen = (fila.get("file") or "").strip()
+            filas.append({
+                "image_id": (fila.get("image_id") or "").strip(),
+                "name": fila.get("name") or "",
+                "url": fila.get("url") or "",
+                "file": archivo_imagen,
+                "status": (fila.get("status") or "").strip() if tiene_estado else ("downloaded" if archivo_imagen else "failed"),
+                "error_kind": (fila.get("error_kind") or "").strip() if tiene_error else ("" if archivo_imagen else "legacy_unknown"),
+                "require_id": tiene_estado,
+                "base_dir": os.path.dirname(ruta),
+            })
+        return filas
+
+
+def analizar_q2(esperado, obtenido):
+    esperadas = Counter(esperado)
+    obtenidas = Counter((fila["url"], fila["name"]) for fila in obtenido)
+    estadisticas = Counter({
+        "esperadas": sum(esperadas.values()),
+        "terminales": 0,
+        "descargadas": 0,
+        "fallidas": 0,
+        "invalidas": 0,
+        "faltantes": sum((esperadas - obtenidas).values()),
+        "extras": sum((obtenidas - esperadas).values()),
+    })
+    causas = Counter()
+
+    for fila in obtenido:
+        valida = not fila["require_id"] or bool(fila["image_id"])
+
+        if fila["status"] == "downloaded":
+            ruta_imagen = os.path.join(fila["base_dir"], fila["file"])
+            valida = valida and bool(fila["file"]) and not fila["error_kind"]
+            valida = valida and os.path.isfile(ruta_imagen) and os.path.getsize(ruta_imagen) > 0
+        elif fila["status"] == "failed":
+            valida = valida and not fila["file"] and bool(fila["error_kind"])
+        else:
+            valida = False
+
+        if not valida:
+            estadisticas["invalidas"] += 1
+        elif fila["status"] == "downloaded":
+            estadisticas["descargadas"] += 1
+        else:
+            estadisticas["fallidas"] += 1
+            causas[fila["error_kind"]] += 1
+
+    estadisticas["terminales"] = estadisticas["descargadas"] + estadisticas["fallidas"]
+    return {
+        **estadisticas,
+        "causas": causas,
+        "tasa_exito": estadisticas["descargadas"] / estadisticas["esperadas"] * 100 if estadisticas["esperadas"] else 0.0,
+    }
 
 
 def comparar_filas(esperado, obtenido):
@@ -74,23 +143,28 @@ def comparar_top(esperado, obtenido):
 
 
 def comparar_q2(esperado, obtenido):
-    urls_esperadas, urls_obtenidas = dict(esperado), [url for url, _ in obtenido]
-    de_mas = set(urls_obtenidas) - set(urls_esperadas)
-    nombres_distintos = [url for url, nombre in obtenido if url in urls_esperadas and urls_esperadas[url] != nombre]
-    repetidas = len(urls_obtenidas) - len(set(urls_obtenidas))
-    if de_mas or nombres_distintos or repetidas:
-        return "DIFF", f"{len(de_mas)} filas fuera de la seleccion, {len(nombres_distintos)} nombres distintos, {repetidas} repetidas"
-    faltan = len(urls_esperadas) - len(urls_obtenidas)
-    if faltan and not urls_obtenidas:
-        return "PARCIAL", f"0 de {len(urls_esperadas)}: el sistema no produjo filas (Q2 no se ejecuto o no hubo conexion)"
-    if faltan:
-        return "PARCIAL", f"{len(urls_obtenidas)} de {len(urls_esperadas)}: faltan {faltan} (imagenes que no se pudieron descargar)"
-    return "OK", f"{len(urls_obtenidas)} filas"
+    analisis = analizar_q2(esperado, obtenido)
+    detalle = (
+        f"{analisis['descargadas']}/{analisis['esperadas']} descargadas verificadas "
+        f"({analisis['tasa_exito']:.1f}%), {analisis['fallidas']} fallidas"
+    )
+    if analisis["causas"]:
+        causas = ", ".join(f"{causa}={cantidad}" for causa, cantidad in sorted(analisis["causas"].items()))
+        detalle += f"; causas: {causas}"
+    if analisis["faltantes"] or analisis["extras"] or analisis["invalidas"]:
+        detalle += (
+            f"; faltantes={analisis['faltantes']}, extras={analisis['extras']}, "
+            f"inválidas={analisis['invalidas']}"
+        )
+        return "DIFF", detalle
+    if analisis["fallidas"]:
+        return "PARCIAL", detalle
+    return "OK", detalle
 
 
 CONSULTAS = [
     ("Q1", "q1.csv", "q1_results.csv", pares_notebook, pares_sistema, comparar_filas),
-    ("Q2", "q2.csv", "q2_results.csv", filas_q2, filas_q2, comparar_q2),
+    ("Q2", "q2.csv", "q2_results.csv", filas_q2_notebook, filas_q2_sistema, comparar_q2),
     ("Q3", "q3.csv", "q3_results.csv", leer_lineas, leer_lineas, comparar_palabras),
     ("Q4", "q4.csv", "q4_results.csv", pares_notebook, pares_sistema, comparar_top),
     ("Q5", "q5.csv", "q5_results.csv", pares_notebook, pares_sistema, comparar_filas),
@@ -106,7 +180,7 @@ def comparar_consulta(consulta, carpeta_notebook, carpeta_sistema):
             return "FALTA", ruta
     try:
         return comparar(leer_notebook(ruta_notebook), leer_sistema(ruta_sistema))
-    except (ValueError, KeyError, csv.Error) as error:
+    except (OSError, ValueError, KeyError, csv.Error) as error:
         return "ERROR", f"no se pudo leer un archivo ({error})"
 
 
@@ -130,7 +204,7 @@ def main():
 
     print()
     resumen = ", ".join(f"{cantidad} {estado}" for estado, cantidad in sorted(estados.items()))
-    hay_error = any(estados[estado] for estado in ("DIFF", "FALTA", "ERROR"))
+    hay_error = any(estados[estado] for estado in ("PARCIAL", "DIFF", "FALTA", "ERROR"))
     print(f"Resumen: {resumen}.", "HAY DIFERENCIAS" if hay_error else "Todo coincide con el notebook.")
     return 1 if hay_error else 0
 

@@ -5,11 +5,17 @@ type Q1Result struct {
 	DateModified uint32 `json:"date_modified"`
 }
 
+const (
+	Q2StatusDownloaded = "downloaded"
+	Q2StatusFailed     = "failed"
+)
+
 type Q2Result struct {
 	RequestID string `json:"request_id,omitempty"`
 	Name      string `json:"name"`
 	Url       string `json:"url"`
 	Image     []byte `json:"image"`
+	ErrorKind string `json:"error_kind,omitempty"`
 }
 
 type Q3Result struct {

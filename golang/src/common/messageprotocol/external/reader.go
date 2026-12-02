@@ -184,8 +184,22 @@ func (r *Reader) ReadQ2Result() (*result.Q2Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	requestID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	errorKind, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
 
-	return &result.Q2Result{Name: name, Url: url, Image: image}, nil
+	return &result.Q2Result{
+		RequestID: requestID,
+		Name:      name,
+		Url:       url,
+		Image:     image,
+		ErrorKind: errorKind,
+	}, nil
 }
 
 func (r *Reader) ReadQ2ImageChunk() (*result.Q2ImageChunk, error) {

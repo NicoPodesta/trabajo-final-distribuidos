@@ -222,12 +222,14 @@ func (f *Fetcher) resolveImage(ctx context.Context, event pipelineEvent, state *
 		if !isImageSourceError(event.err) {
 			return event.err
 		}
+		errorKind := imageErrorKind(event.err)
 		slog.Warn("Failed to download image from source, publishing result without image", "clientID", event.job.clientID,
-			"imageID", event.job.imageID, "url", event.job.request.ImageRef, "err", event.err)
+			"imageID", event.job.imageID, "url", event.job.request.ImageRef, "errorKind", errorKind, "err", event.err)
 		msg, err := inner.SerializeQ2Results(event.job.clientID, []result.Q2Result{{
 			RequestID: event.job.imageID,
 			Name:      event.job.request.Name,
 			Url:       event.job.request.Url,
+			ErrorKind: errorKind,
 		}})
 		if err != nil {
 			return err

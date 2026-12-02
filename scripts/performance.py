@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import csv
+from collections import Counter
 from datetime import datetime
 import os
 import shutil
@@ -8,6 +9,8 @@ import statistics
 import subprocess
 import tempfile
 import time
+
+from comparar import analizar_q2, filas_q2_notebook, filas_q2_sistema
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SALIDA_DIR = os.path.join(RAIZ, "output", "performance")
@@ -48,11 +51,11 @@ def esperar_clientes(clientes, timeout=1800.0):
     limite = time.monotonic() + timeout
     while time.monotonic() < limite:
         pendientes = False
-        for c in clientes:
-            res = ejecutar(["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", c])
+        for cliente in clientes:
+            res = ejecutar(["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", cliente])
             status, code = (res.stdout.strip().split() + ["unknown", "-1"])[:2]
             if status == "exited" and code != "0":
-                raise RuntimeError(f"{c} fallo con exit code {code}")
+                raise RuntimeError(f"{cliente} fallo con exit code {code}")
             if status != "exited":
                 pendientes = True
         if not pendientes:
@@ -61,22 +64,48 @@ def esperar_clientes(clientes, timeout=1800.0):
     raise RuntimeError(f"Timeout ({timeout}s) esperando clientes")
 
 
-def medir_version(nombre, raiz_trabajo, compose, runs):
+def validar_referencias(clientes, carpeta_notebook):
+    for cliente in clientes:
+        ruta = os.path.join(carpeta_notebook, cliente, "q2.csv")
+        if not os.path.isfile(ruta):
+            raise RuntimeError(f"Falta la referencia Q2 del notebook: {ruta}")
+
+
+def medir_q2(raiz_trabajo, clientes, carpeta_notebook):
+    totales = Counter()
+    causas = Counter()
+    for cliente in clientes:
+        esperado = filas_q2_notebook(os.path.join(carpeta_notebook, cliente, "q2.csv"))
+        obtenido = filas_q2_sistema(os.path.join(raiz_trabajo, "output", cliente, "q2_results.csv"))
+        analisis = analizar_q2(esperado, obtenido)
+        for campo in ("esperadas", "terminales", "descargadas", "fallidas", "faltantes", "extras", "invalidas"):
+            totales[campo] += analisis[campo]
+        causas.update(analisis["causas"])
+
+    return {
+        **totales,
+        "causas": causas,
+        "tasa_exito": totales["descargadas"] / totales["esperadas"] * 100 if totales["esperadas"] else 0.0,
+    }
+
+
+def medir_version(nombre, raiz_trabajo, compose, runs, carpeta_notebook):
     res = ejecutar(["docker", "compose", "-f", compose, "config", "--services"], check=True)
     servicios = [s.strip() for s in res.stdout.splitlines() if s.strip()]
     clientes = sorted(s for s in servicios if s.startswith("client_"))
     sistema = [s for s in servicios if not s.startswith("client_")]
+    validar_referencias(clientes, carpeta_notebook)
 
     print(f"\n[{nombre}] Construyendo imagenes...", flush=True)
     ejecutar(["docker", "compose", "-f", compose, "build"], check=True, capture=False)
 
-    tiempos = []
+    corridas = []
     try:
         for i in range(1, runs + 1):
             print(f"[{nombre}] Corrida {i}/{runs}...", flush=True)
             bajar_stack(compose)
-            for c in clientes:
-                carpeta = os.path.join(raiz_trabajo, "output", c)
+            for cliente in clientes:
+                carpeta = os.path.join(raiz_trabajo, "output", cliente)
                 shutil.rmtree(carpeta, ignore_errors=True)
                 os.makedirs(carpeta, exist_ok=True)
 
@@ -87,15 +116,20 @@ def medir_version(nombre, raiz_trabajo, compose, runs):
             ejecutar(["docker", "compose", "-f", compose, "up", "-d", "--no-deps", *clientes], check=True)
             esperar_clientes(clientes)
             duracion = round(time.monotonic() - t0, 2)
-            tiempos.append(duracion)
-            print(f"[{nombre}] Corrida {i}/{runs}: {duracion}s", flush=True)
+            q2 = medir_q2(raiz_trabajo, clientes, carpeta_notebook)
+            corridas.append({"duracion": duracion, "q2": q2})
+            print(
+                f"[{nombre}] Corrida {i}/{runs}: {duracion}s; "
+                f"Q2 {q2['descargadas']}/{q2['esperadas']} descargadas ({q2['tasa_exito']:.1f}%)",
+                flush=True,
+            )
     finally:
         bajar_stack(compose)
 
-    return tiempos
+    return corridas
 
 
-def medir_escalabilidad(runs):
+def medir_escalabilidad(runs, carpeta_notebook):
     tmp = tempfile.mkdtemp(prefix="wiki-perf-")
     try:
         ejecutar(["git", "worktree", "add", "--detach", tmp, TAG_ESCALABILIDAD], cwd=RAIZ, check=True)
@@ -106,58 +140,73 @@ def medir_escalabilidad(runs):
 
         compose = os.path.join(tmp, "golang", "docker-compose.yaml")
         ejecutar(["bash", os.path.join(tmp, "generar-compose.sh"), compose, *TOPOLOGIA_WORKERS], cwd=tmp, check=True)
-        return medir_version(TAG_ESCALABILIDAD, tmp, compose, runs)
+        return medir_version(TAG_ESCALABILIDAD, tmp, compose, runs, carpeta_notebook)
     finally:
         ejecutar(["git", "worktree", "remove", "--force", tmp], cwd=RAIZ)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def medir_tolerancia(runs):
+def medir_tolerancia(runs, carpeta_notebook):
     compose = os.path.join(RAIZ, "golang", ".docker-compose.perf.yaml")
     try:
         ejecutar(["bash", os.path.join(RAIZ, "generar-compose.sh"), compose, *TOPOLOGIA_TOLERANCIA], cwd=RAIZ, check=True)
-        return medir_version("tolerancia", RAIZ, compose, runs)
+        return medir_version("tolerancia", RAIZ, compose, runs, carpeta_notebook)
     finally:
         if os.path.exists(compose):
             os.unlink(compose)
 
 
+def duraciones(corridas):
+    return [corrida["duracion"] for corrida in corridas]
+
+
 def armar_tabla(resultados):
-    base_avg = statistics.mean(resultados[0][1])
+    base_avg = statistics.mean(duraciones(resultados[0][1]))
     lineas = [
-        "| Version | Promedio (s) | Delta | Min / Max (s) | Corridas (s) |",
+        "| Version | Promedio (s) | Delta | Min / Max (s) | Q2 exito por corrida |",
         "| :--- | ---: | ---: | :---: | :--- |",
     ]
-    for nombre, tiempos in resultados:
+    for nombre, corridas in resultados:
+        tiempos = duraciones(corridas)
         avg = round(statistics.mean(tiempos), 2)
         delta = "baseline" if nombre == resultados[0][0] else f"{(avg - base_avg) / base_avg * 100:+.1f}%"
-        lista = ", ".join(str(t) for t in tiempos)
-        lineas.append(f"| {nombre} | {avg} | {delta} | {min(tiempos)} / {max(tiempos)} | {lista} |")
+        tasas = ", ".join(f"{corrida['q2']['tasa_exito']:.1f}%" for corrida in corridas)
+        lineas.append(f"| {nombre} | {avg} | {delta} | {min(tiempos)} / {max(tiempos)} | {tasas} |")
     return "\n".join(lineas) + "\n"
 
 
 def guardar_reporte(ruta, resultados):
     os.makedirs(os.path.dirname(ruta), exist_ok=True)
-    base_avg = statistics.mean(resultados[0][1])
     with open(ruta, "w", newline="", encoding="utf-8") as archivo:
         writer = csv.writer(archivo)
-        writer.writerow(["version", "promedio_seg", "delta_pct", "min_seg", "max_seg", "corridas_seg"])
-        for nombre, tiempos in resultados:
-            avg = round(statistics.mean(tiempos), 2)
-            delta = "0.0" if nombre == resultados[0][0] else f"{(avg - base_avg) / base_avg * 100:+.1f}"
-            writer.writerow([nombre, avg, delta, min(tiempos), max(tiempos), ";".join(str(t) for t in tiempos)])
+        writer.writerow([
+            "version", "corrida", "duracion_seg", "q2_esperadas", "q2_terminales",
+            "q2_descargadas", "q2_fallidas", "q2_faltantes", "q2_extras",
+            "q2_invalidas", "q2_tasa_exito_pct", "q2_error_kinds",
+        ])
+        for nombre, corridas in resultados:
+            for numero, corrida in enumerate(corridas, start=1):
+                q2 = corrida["q2"]
+                causas = ";".join(f"{causa}={cantidad}" for causa, cantidad in sorted(q2["causas"].items()))
+                writer.writerow([
+                    nombre, numero, corrida["duracion"], q2["esperadas"], q2["terminales"],
+                    q2["descargadas"], q2["fallidas"], q2["faltantes"], q2["extras"],
+                    q2["invalidas"], f"{q2['tasa_exito']:.2f}", causas,
+                ])
 
 
 def main():
-    p = argparse.ArgumentParser(description="Compara tiempo de ejecucion: TP Escalabilidad vs TP Tolerancia.")
-    p.add_argument("--runs", type=int, default=3, help="Repeticiones por version (default: 3)")
-    args = p.parse_args()
+    parser = argparse.ArgumentParser(description="Compara tiempo y resultados Q2: TP Escalabilidad vs TP Tolerancia.")
+    parser.add_argument("--runs", type=int, default=3, help="Repeticiones por version (default: 3)")
+    parser.add_argument("--notebook", default=os.path.join(RAIZ, "output_notebook"), help="carpeta con client_N/q2.csv")
+    args = parser.parse_args()
 
     resultados = [
-        (TAG_ESCALABILIDAD, medir_escalabilidad(args.runs)),
-        ("tolerancia", medir_tolerancia(args.runs)),
+        (TAG_ESCALABILIDAD, medir_escalabilidad(args.runs, args.notebook)),
+        ("tolerancia", medir_tolerancia(args.runs, args.notebook)),
     ]
-    ruta = os.path.join(SALIDA_DIR, f"performance_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
+    marca = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ruta = os.path.join(SALIDA_DIR, f"performance_{marca}.csv")
     guardar_reporte(ruta, resultados)
     print(f"\n{armar_tabla(resultados)}\nGuardado en: {ruta}")
 

@@ -124,19 +124,23 @@ func DownloadImage(ctx context.Context, imagesDir, clientID, imageID, imageRef s
 func downloadImageAttempt(ctx context.Context, imageRef, partialPath, completePath, imagesDir string) (download *DownloadedImage, err error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, imageRef, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: creating HTTP request: %w", errImageSource, err)
+		return nil, withImageErrorKind(imageErrorInvalidURL,
+			fmt.Errorf("%w: creating HTTP request: %w", errImageSource, err))
 	}
 	if request.URL.Scheme != "http" && request.URL.Scheme != "https" {
-		return nil, fmt.Errorf("%w: unsupported image URL scheme %q", errImageSource, request.URL.Scheme)
+		return nil, withImageErrorKind(imageErrorUnsupportedScheme,
+			fmt.Errorf("%w: unsupported image URL scheme %q", errImageSource, request.URL.Scheme))
 	}
 	if request.URL.Host == "" {
-		return nil, fmt.Errorf("%w: image URL has no host", errImageSource)
+		return nil, withImageErrorKind(imageErrorMissingHost,
+			fmt.Errorf("%w: image URL has no host", errImageSource))
 	}
 	request.Header.Set("User-Agent", "trabajo-final-distribuidos")
 	client := http.Client{}
 	response, err := client.Do(request)
 	if err != nil {
-		sourceErr := fmt.Errorf("%w: requesting image: %w", errImageSource, err)
+		sourceErr := withImageErrorKind(imageErrorRequest,
+			fmt.Errorf("%w: requesting image: %w", errImageSource, err))
 		if isRetryableRequestError(err) {
 			return nil, &retryableImageError{cause: sourceErr}
 		}
@@ -144,10 +148,12 @@ func downloadImageAttempt(ctx context.Context, imageRef, partialPath, completePa
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: %w: HTTP %s", errImageSource, errImageNotFound, response.Status)
+		return nil, withImageErrorKind(httpErrorKind(response.StatusCode),
+			fmt.Errorf("%w: %w: HTTP %s", errImageSource, errImageNotFound, response.Status))
 	}
 	if response.StatusCode != http.StatusOK {
-		sourceErr := fmt.Errorf("%w: image download returned HTTP %s", errImageSource, response.Status)
+		sourceErr := withImageErrorKind(httpErrorKind(response.StatusCode),
+			fmt.Errorf("%w: image download returned HTTP %s", errImageSource, response.Status))
 		if isRetryableHTTPStatus(response.StatusCode) {
 			retryAfter, hasRetryAfter := parseRetryAfter(response.Header.Get("Retry-After"), time.Now())
 			return nil, &retryableImageError{
@@ -183,16 +189,20 @@ func downloadImageAttempt(ctx context.Context, imageRef, partialPath, completePa
 		if errors.Is(err, errImageLocal) {
 			return nil, err
 		}
-		return nil, &retryableImageError{cause: fmt.Errorf("%w: reading image response: %w", errImageSource, err)}
+		return nil, &retryableImageError{cause: withImageErrorKind(imageErrorBodyRead,
+			fmt.Errorf("%w: reading image response: %w", errImageSource, err))}
 	}
 	if size == 0 {
-		return nil, &retryableImageError{cause: fmt.Errorf("%w: image download is empty", errImageSource)}
+		return nil, &retryableImageError{cause: withImageErrorKind(imageErrorEmptyBody,
+			fmt.Errorf("%w: image download is empty", errImageSource))}
 	}
 	if response.ContentLength >= 0 && size != response.ContentLength {
-		return nil, &retryableImageError{cause: fmt.Errorf("%w: image download size mismatch: expected %d bytes, got %d", errImageSource, response.ContentLength, size)}
+		return nil, &retryableImageError{cause: withImageErrorKind(imageErrorContentLengthMismatch,
+			fmt.Errorf("%w: image download size mismatch: expected %d bytes, got %d", errImageSource, response.ContentLength, size))}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, &retryableImageError{cause: fmt.Errorf("%w: finishing image download: %w", errImageSource, err)}
+		return nil, &retryableImageError{cause: withImageErrorKind(imageErrorTimeout,
+			fmt.Errorf("%w: finishing image download: %w", errImageSource, err))}
 	}
 	if err := file.Sync(); err != nil {
 		return nil, fmt.Errorf("%w: syncing partial image: %w", errImageLocal, err)
@@ -238,6 +248,10 @@ func cachedDownloadedImage(path string) (*DownloadedImage, error) {
 func isRetryableHTTPStatus(statusCode int) bool {
 	return statusCode == http.StatusRequestTimeout ||
 		statusCode == http.StatusTooManyRequests
+}
+
+func httpErrorKind(statusCode int) string {
+	return fmt.Sprintf("http_%d", statusCode)
 }
 
 func isRetryableRequestError(err error) bool {

@@ -57,7 +57,7 @@ func newQ2ImageWriter(outputDir, parentDir string) (*q2ImageWriter, error) {
 		partials:  make(map[string]*q2PartialImage),
 		completed: make(map[string]bool),
 	}
-	if err := w.writeCSVRecord([]string{"image_id", "name", "url", "file"}); err != nil {
+	if err := w.writeCSVRecord([]string{"image_id", "name", "url", "file", "status", "error_kind"}); err != nil {
 		w.Close()
 		os.Remove(csvFile.Name())
 		os.Remove(directory)
@@ -151,7 +151,7 @@ func (w *q2ImageWriter) finishImage(imageID string, partial *q2PartialImage) err
 	if err != nil {
 		return err
 	}
-	return w.writeCSVRecord([]string{imageID, partial.name, partial.url, imagePath})
+	return w.writeCSVRecord([]string{imageID, partial.name, partial.url, imagePath, result.Q2StatusDownloaded, ""})
 }
 
 func (w *q2ImageWriter) writeCSVRecord(record []string) error {

@@ -92,6 +92,8 @@ func (w *Writer) WriteQ2Result(record *result.Q2Result) error {
 	msg = append(msg, serializer.SerializeString(record.Name)...)
 	msg = append(msg, serializer.SerializeString(record.Url)...)
 	msg = append(msg, serializer.SerializeBytes(record.Image)...)
+	msg = append(msg, serializer.SerializeString(record.RequestID)...)
+	msg = append(msg, serializer.SerializeString(record.ErrorKind)...)
 	return safeio.WriteAll(w.w, msg)
 }
 

@@ -167,8 +167,10 @@ func (w *ResultWriter) WriteQ1(res *result.Q1Result) error {
 // Relaciona nombre, URL y archivo de cada imagen.
 func (w *ResultWriter) WriteQ2(res *result.Q2Result, index int) error {
 	if len(res.Image) == 0 {
-		// Una descarga fallida conserva el artículo, sin crear un archivo vacío
-		return w.q2Chunks.writeCSVRecord([]string{"", res.Name, res.Url, ""})
+		// Una descarga fallida conserva el artículo, sin crear un archivo vacío.
+		return w.q2Chunks.writeCSVRecord([]string{
+			res.RequestID, res.Name, res.Url, "", result.Q2StatusFailed, res.ErrorKind,
+		})
 	}
 	filename := sanitizeFilename(res.Name)
 	if filename == "" {
