@@ -11,7 +11,8 @@ from datetime import datetime
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPOSE_DEFAULT = os.path.join(RAIZ, "golang", "docker-compose.yaml")
-CLIENT_RESTART_DELAY = 3.0
+CLIENT_RESTART_DELAY = 10.0
+GATEWAY_KILL_DELAY = 10.0
 
 
 def ahora():
@@ -36,16 +37,28 @@ def coincide_prefijo(nombre, prefijos):
     return any(nombre == p or nombre.startswith(p) for p in prefijos)
 
 
-def filtrar_objetivos(contenedores, excluir):
+def monitor_lider(monitores_vivos):
+    if len(monitores_vivos) <= 1:
+        return None
+    ordenados = sorted(monitores_vivos, key=lambda n: int(n.rsplit("_", 1)[1]))
+    return ordenados[-1]
+
+
+def filtrar_objetivos(contenedores, excluir, incluir):
     objetivos = [
         nombre for nombre in contenedores
         if nombre != "rabbitmq"
         and not nombre.startswith(("client_", "gateway_"))
+        and (not incluir or coincide_prefijo(nombre, incluir))
         and not (excluir and coincide_prefijo(nombre, excluir))
     ]
-    monitores = [c for c in objetivos if c.startswith("monitor_")]
+    monitores = [c for c in contenedores if c.startswith("monitor_")]
     if monitores:
-        objetivos.remove(random.choice(monitores))
+        lider = monitor_lider(monitores)
+        candidatos_invencibles = [m for m in monitores if m != lider]
+        invencible = random.choice(candidatos_invencibles)
+        if invencible in objetivos:
+            objetivos.remove(invencible)
     return objetivos
 
 
@@ -103,7 +116,7 @@ def modo_aleatorio(args):
             esperar_interrumpible(args.interval, detener)
             continue
 
-        objetivos = filtrar_objetivos(contenedores, args.exclude)
+        objetivos = filtrar_objetivos(contenedores, args.exclude, args.only)
 
         ronda += 1
         if not objetivos:
@@ -123,7 +136,7 @@ def modo_aleatorio(args):
 
 def modo_catastrofe(args):
     contenedores = contenedores_activos(args.compose)
-    victimas = filtrar_objetivos(contenedores, args.exclude)
+    victimas = filtrar_objetivos(contenedores, args.exclude, args.only)
 
     if not victimas:
         print(f"[{ahora()}] No hay contenedores elegibles activos para catastrofe.", flush=True)
@@ -141,46 +154,27 @@ def modo_cliente_gateway(args):
     print(f"[{ahora()}] Escenario 'client-gateway' iniciado", flush=True)
     contenedores = contenedores_activos(args.compose)
     clientes = [c for c in contenedores if c.startswith("client_")]
-    gateways = [c for c in contenedores if c.startswith("gateway_")]
 
     if clientes:
         cliente = random.choice(clientes)
         if matar_contenedor(cliente):
             try:
+                print(f"[{ahora()}] Esperando {CLIENT_RESTART_DELAY:.0f}s antes de reiniciar {cliente}...", flush=True)
                 time.sleep(CLIENT_RESTART_DELAY)
             finally:
                 iniciar_contenedor(cliente)
+            print(f"[{ahora()}] Esperando {GATEWAY_KILL_DELAY:.0f}s a que los clientes se normalicen...", flush=True)
+            time.sleep(GATEWAY_KILL_DELAY)
     else:
         print(f"[{ahora()}] Sin client_* activos.", flush=True)
 
+    gateways = [c for c in contenedores_activos(args.compose) if c.startswith("gateway_")]
     if gateways:
         matar_contenedor(random.choice(gateways))
     else:
         print(f"[{ahora()}] Sin gateway_* activos.", flush=True)
 
     print(f"[{ahora()}] Escenario 'client-gateway' finalizado.", flush=True)
-    return 0
-
-
-def monitor_lider(monitores_vivos):
-    if len(monitores_vivos) <= 1:
-        return None
-    ordenados = sorted(monitores_vivos, key=lambda n: int(n.rsplit("_", 1)[1]))
-    return ordenados[-1]
-
-
-def modo_eleccion_lider(args):
-    print(f"[{ahora()}] Escenario 'leader' iniciado", flush=True)
-    contenedores = contenedores_activos(args.compose)
-    monitores = [c for c in contenedores if c.startswith("monitor_")]
-    lider = monitor_lider(monitores)
-
-    if lider is None:
-        print(f"[{ahora()}] Se necesitan al menos 2 monitores activos (activos: {monitores}).", flush=True)
-    else:
-        matar_contenedor(lider)
-
-    print(f"[{ahora()}] Escenario 'leader' finalizado.", flush=True)
     return 0
 
 
@@ -194,15 +188,21 @@ def parse_args():
     )
     parser.add_argument(
         "--scenario",
-        choices=["random", "client-gateway", "catastrophe", "leader"],
+        choices=["random", "client-gateway", "catastrophe"],
         default="random",
-        help="Escenario a simular: random (default), client-gateway, catastrophe o leader",
+        help="Escenario a simular: random (default), client-gateway o catastrophe",
     )
     parser.add_argument(
         "--interval",
         type=float,
         default=5.0,
         help="Segundos entre bajas en 'random' (default: 5)",
+    )
+    parser.add_argument(
+        "--only",
+        type=parse_lista,
+        default=[],
+        help="Prefijos a incluir en 'random'/'catastrophe' (ej: monitor_ o q2_,q5_)",
     )
     parser.add_argument(
         "--exclude",
@@ -229,8 +229,6 @@ def main():
             return modo_catastrofe(args)
         if args.scenario == "client-gateway":
             return modo_cliente_gateway(args)
-        if args.scenario == "leader":
-            return modo_eleccion_lider(args)
         return modo_aleatorio(args)
     except RuntimeError as err:
         print(f"[{ahora()}] [ERROR] {err}", file=sys.stderr, flush=True)

@@ -208,12 +208,11 @@ Validamos cada corrida de forma automatizada con `scripts/comparar.py` contra el
 
 ### 5.2. Simulador de fallas automatizado (Chaos Monkey)
 
-Desarrollamos `scripts/simular_fallas.py` (Python 3 estándar) para inyectar caídas abruptas (`SIGKILL`) mientras los clientes procesan un volumen significativo del dataset. Excluye automáticamente a RabbitMQ y garantiza mantener al menos un monitor vivo. Soporta cuatro escenarios automatizados:
+Desarrollamos `scripts/simular_fallas.py` (Python 3 estándar) para inyectar caídas abruptas (`SIGKILL`) mientras los clientes procesan un volumen significativo del dataset. Excluye automáticamente a RabbitMQ y preserva siempre un monitor seguidor vivo (nunca al líder Bully), garantizando que sobreviva al menos un monitor y que las caídas puedan disparar elecciones de líder. Soporta tres escenarios automatizados y filtros por prefijo (`--only` / `--exclude`):
 
-* **`random` (Chaos Monkey periódico):** cada `--interval` segundos mata al azar un contenedor entre workers, load balancers y monitores excedentes, verificando que el líder lo detecte por UDP y lo reinicie sin alterar los resultados finales.
-* **`catastrophe`:** mata varios contenedores en simultáneo en cada ronda para poner a prueba la recuperación masiva de WALs, el reencolado en RabbitMQ y los reinicios concurrentes.
+* **`random` (Chaos Monkey periódico):** cada `--interval` segundos mata al azar un contenedor entre workers, load balancers y monitores elegibles, verificando que el líder lo detecte por UDP y lo reinicie sin alterar los resultados finales. Con `--only monitor_` permite focalizar las bajas en los monitores para observar elecciones de líder Bully en vivo.
+* **`catastrophe`:** mata simultáneamente todos los contenedores elegibles para poner a prueba la recuperación masiva de WALs, el reencolado en RabbitMQ, la elección de líder y los reinicios concurrentes.
 * **`client-gateway`:** mata y vuelve a levantar un `client_*` (validando la limpieza de `.tmp-attempt-*` y el reintento atómico) y mata un `gateway_*` en plena transferencia (validando el `ABORT` desde `open_sessions`, la reconexión del cliente a otro Gateway vía Load Balancer y el reinicio del Gateway caído).
-* **`leader`:** identifica al monitor con mayor ID vivo (líder Bully) y lo mata con `SIGKILL`, verificando que el siguiente monitor gane la elección, asuma el monitoreo y reinicie al líder caído.
 
 ### 5.3. Comparación de performance contra TP de Escalabilidad
 
