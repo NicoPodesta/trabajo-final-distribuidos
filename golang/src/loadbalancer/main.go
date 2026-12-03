@@ -9,6 +9,7 @@ import (
 
 	"trabajo-final-distribuidos/common/config"
 	"trabajo-final-distribuidos/common/healthcheck"
+	"trabajo-final-distribuidos/common/logger"
 	"trabajo-final-distribuidos/loadbalancer/loadbalancer"
 )
 
@@ -60,6 +61,8 @@ func loadConfig() (loadbalancer.LoadBalancerConfig, error) {
 }
 
 func run() int {
+	logger.Setup()
+
 	workerConfig, err := loadConfig()
 	if err != nil {
 		slog.Error("While loading load balancer config", "err", err)

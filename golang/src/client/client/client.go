@@ -65,7 +65,10 @@ func (client *Client) Run() error {
 		return fmt.Errorf("cleaning stale attempt directories: %w", err)
 	}
 
-	deadline := time.Now().Add(client.config.MaxRetryDuration)
+	startedAt := time.Now()
+	slog.Info("Client started", "started_at", startedAt.Format(time.TimeOnly))
+
+	deadline := startedAt.Add(client.config.MaxRetryDuration)
 	backoff := initialBackoff
 	lbIndex := 0
 
@@ -76,6 +79,13 @@ func (client *Client) Run() error {
 
 		err := client.executeAttempt(ctx, attempt, &lbIndex)
 		if err == nil {
+			finishedAt := time.Now()
+			slog.Info("Client completed",
+				"started_at", startedAt.Format(time.TimeOnly),
+				"finished_at", finishedAt.Format(time.TimeOnly),
+				"elapsed", finishedAt.Sub(startedAt).Round(time.Second),
+				"attempts", attempt,
+			)
 			return nil
 		}
 		if ctx.Err() != nil {
