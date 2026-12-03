@@ -1,107 +1,108 @@
 %% Distribución de nodos conservada respecto de la versión original.
 %% SVG/PNG conservan las posiciones; Mermaid usa distribución automática.
-%% Robustez 1 · etapas y comunicación
+%% Robustez general · etapas y comunicación
 flowchart LR
     subgraph GROUP1["Gateway ×G · un proceso por réplica"]
     API(("Socket TCP/IP"))
-    RX(("TCP Handler<br/>publica lotes"))
+    RX(("TCP Handler<br/>batch_id + publica lotes"))
     GW(("Gateway<br/>Result Collector"))
     CONN(("Conexiones<br/>client_id ↔ socket<br/>memoria de sesión"))
-    SESSION(("Sesiones<br/>resultados y fin<br/>destino · memoria"))
+    SESSION(("Sesiones<br/>deduplica y cierra Q1–Q5<br/>sessions.log<br/>reinicio → ABORT"))
     end
     subgraph GROUP7["Image Fetcher · descarga completa y envío"]
-    IMG(("Image Fetcher<br/>×N"))
-    IF["Temporal por imagen<br/>descarga completa"]
+    IMG(("Image Fetcher<br/>×K"))
+    IF["Cache + WAL por imagen<br/>client_id, request_id<br/>replay; borra tras ACK"]
     HTTP(("HTTP(S)<br/>image_ref"))
     end
     subgraph GROUP8["Q3 · por partición"]
     Q3(("Q3 Vocabulary Join<br/>×K"))
-    VSTATE(("Presencias<br/>word → en / fr<br/>enviado: bool<br/>memoria<br/>por client_id"))
+    VSTATE(("Presencias + enviados<br/>word → en / fr<br/>T + watermark<br/>WAL + snapshot<br/>por client_id"))
     end
     subgraph GROUP9["Q4 Counter · por partición"]
     Q4C(("Q4 Word Counter<br/>×K"))
-    CF(("Conteos Q4<br/>word → count<br/>en memoria"))
+    CF(("Conteos Q4<br/>word → count<br/>watermark + T<br/>WAL + snapshot"))
     end
-    subgraph GROUP10["Q5 Partial · por worker"]
-    Q5A(("Q5 Avg Partial<br/>×N"))
-    SUM(("Suma y cantidad<br/>por client_id<br/>memoria"))
+    subgraph GROUP10["Q5 Partial · por shard"]
+    Q5A(("Q5 Avg Partial<br/>×K"))
+    SUM(("Suma y cantidad<br/>watermark + T<br/>WAL + snapshot<br/>por client_id"))
     end
     subgraph GROUP11["Q5 Filter · por worker"]
     Q5F(("Q5 Filter<br/>×N"))
-    F5["Pendientes por cliente<br/>filter_&lt;id&gt;/&lt;client_id&gt;.jsonl"]
-    U(("Promedio y fin<br/>por client_id<br/>memoria"))
+    F5["WAL por client_id<br/>retenidos + promedio + drenado<br/>replay · sin snapshot"]
+    U(("Promedio + control<br/>de drenado<br/>por client_id"))
     end
     Q1(("Q1 Filter<br/>×N"))
-    LB(("Load Balancer<br/>round-robin<br/>asigna Gateway"))
+    LB(("Load Balancer ×L<br/>round-robin<br/>asigna Gateway"))
     Q2(("Q2 Filter<br/>×N"))
     C(("Client 1<br/>lee y envía"))
     CN(("Client N<br/>lee y envía"))
-    Q4M(("Q4 Top 20 Merger<br/>×1"))
+    Q4M(("Q4 Top 20<br/>Merger · ×1<br/>WAL de tops"))
     T(("Tokenizer<br/>×N"))
-    Q5G(("Q5 Avg Aggregator<br/>×1"))
-    Q1Q@{ shape: h-cyl, label: "article_dates<br/>language, url, date_modified<br/>1 cola · N workers" }
-    Q2Q@{ shape: h-cyl, label: "article_sections<br/>datos de artículo y sections<br/>1 cola · N workers" }
-    IQ@{ shape: h-cyl, label: "image_downloads_&lt;i&gt;<br/>name, url, image_ref<br/>1 cola por Fetcher" }
-    VQ@{ shape: h-cyl, label: "vocabulary_&lt;k&gt;<br/>word, language<br/>K colas · fnv32a(word)" }
-    TQ@{ shape: h-cyl, label: "abstracts<br/>url, language,<br/>date_modified, abstract<br/>1 cola · N workers" }
-    WQ@{ shape: h-cyl, label: "word_counts_&lt;i&gt;<br/>word, count<br/>K colas · hash(word)" }
-    TOPQ@{ shape: h-cyl, label: "partial_top20<br/>tops por partición<br/>1 cola · 1 worker" }
-    OLDQ@{ shape: h-cyl, label: "historical_counts<br/>n_words; year ≤ 2020<br/>1 cola · N workers" }
-    PARTQ@{ shape: h-cyl, label: "avg_partials<br/>sum, count<br/>1 cola · 1 worker" }
-    AQ@{ shape: h-cyl, label: "promedio<br/>client_id, valor<br/>1 por Q5 Filter" }
+    Q5G(("Q5 Avg<br/>Aggregator · ×1<br/>WAL de parciales"))
+    Q1Q@{ shape: h-cyl, label: "article_dates<br/>batch_id, language, url<br/>date_modified<br/>1 cola · N consumidores" }
+    Q2Q@{ shape: h-cyl, label: "article_sections<br/>batch_id, datos de artículo<br/>y sections<br/>1 cola · N consumidores" }
+    IQ@{ shape: h-cyl, label: "image_downloads_&lt;k&gt;<br/>request_id, name, url, image_ref<br/>K colas<br/>fnv32a(client_id, request_id) % K" }
+    VQ@{ shape: h-cyl, label: "vocabulary_&lt;k&gt;<br/>batch_id, (word, language)<br/>K colas · fnv32a(word) % K<br/>incluso vacío · EOF(T)" }
+    TQ@{ shape: h-cyl, label: "abstracts<br/>batch_id, url, language,<br/>date_modified, abstract<br/>1 cola · N consumidores" }
+    WQ@{ shape: h-cyl, label: "word_counts_&lt;k&gt;<br/>batch_id, word, count<br/>K colas · fnv32a(word) % K<br/>incluso vacío · EOF(T)" }
+    TOPQ@{ shape: h-cyl, label: "partial_top20<br/>shard + [(word, count)]<br/>1 mensaje por partición" }
+    OLDQ@{ shape: h-cyl, label: "historical_counts_&lt;k&gt;<br/>batch_id, n_words · year ≤ 2020<br/>k = batch_id mod K<br/>1 consumidor por cola" }
+    PARTQ@{ shape: h-cyl, label: "avg_partials<br/>shard, sum, count<br/>1 cola · 1 consumidor" }
+    AQ@{ shape: h-cyl, label: "q5_average_&lt;i&gt;<br/>client_id, valor entero<br/>1 cola por Q5 Filter" }
     EX["Exchange<br/>q5_average · direct"]
-    CQ@{ shape: h-cyl, label: "recent_articles<br/>url, n_words; year ≥ 2021<br/>1 cola · N workers" }
-    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>type, client_id, query_id<br/>1 por Gateway" }
-    FILE1["Archivo de entrada<br/>artículos"]
-    FILEC["Archivo de entrada<br/>artículos"]
+    CQ@{ shape: h-cyl, label: "recent_articles<br/>batch_id, url, n_words<br/>year ≥ 2021<br/>1 cola · N consumidores" }
+    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>type · client_id · query_id<br/>batch_id / request_id / join_id<br/>1 cola por Gateway" }
+    FILE1["Archivo Parquet<br/>artículos"]
+    FILEC["Archivo Parquet<br/>artículos"]
     WM["Wikimedia"]
-    FILE1 -->|"Lotes de artículos"| C
-    FILEC -->|"Parquet"| CN
+    FILE1 -->|"Lotes ≤ 100"| C
+    FILEC -->|"Lotes ≤ 100"| CN
     C <-->|"Asigna Gateway<br/>Round-robin"| LB
     CN <--> LB
     C <-->|"TCP directo"| API
     CN <--> API
     API <-->|"lotes / ACK"| RX
     RX ---|"Registra client_id<br/>Asocia socket"| CONN
-    GW ---|"EOF por consulta<br/>y réplica"| SESSION
+    GW ---|"Cierre: Q1/Q5 batches 1..T · Q2 manifiestos + terminales<br/>Q3: K EOF · Q4: 1 EOF del Merger"| SESSION
     GW -->|"Resultados → ACK<br/>Fin al cerrar consultas"| API
-    RX -->|"Lotes + EOF"| Q1Q
-    RX -->|"Lotes + EOF"| Q2Q
-    RX -->|"Abstracts + EOF"| TQ
+    RX -->|"Batches con batch_id"| Q1Q
+    RX -->|"Batches con batch_id"| Q2Q
+    RX -->|"Batches 1..T + EOF(T)"| TQ
     TQ -->|"Normaliza y preagrega"| T
-    Q1Q -->|"Reparte lotes"| Q1
-    Q1 -->|"Inglés ≤ 2020 → URL y fecha<br/>EOF tras cierre coordinado"| RQ
+    Q1Q -->|"1 filtro libre<br/>reentrega sin ACK"| Q1
+    Q1 -->|"1 resultado por batch_id, incluso vacío<br/>confirm → ACK"| RQ
     Q2Q -->|"Biografías ≤ 2020<br/>Con imagen"| Q2
-    Q2 -->|"Reparte pedidos<br/>Coordina EOF"| IQ
-    IQ -->|"Pedidos / EOF"| IMG
+    Q2 -->|"Pedidos · request_id = batch_id:índice"| IQ
+    Q2 -->|"Manifiesto por batch_id<br/>request_ids, incluso vacío"| RQ
+    IQ -->|"Pedidos"| IMG
     IMG <-->|"Descarga HTTP"| HTTP
     HTTP <--> WM
-    IMG <-->|"Temporal completo<br/>Borra tras enviar"| IF
-    IMG -->|"Chunks o fila sin imagen<br/>EOF sin descargas pendientes"| RQ
-    T -->|"Pares únicos<br/>Hash por palabra"| VQ
-    VQ -->|"Datos / EOF"| Q3
-    Q3 ---|"Marca idiomas"| VSTATE
-    Q3 -->|"Inglés ∩ francés, sin repetir<br/>EOF tras T Tokenizers"| RQ
-    T -->|"Cuenta abstracts<br/>Reparte por hash"| WQ
-    WQ -->|"Incrementos"| Q4C
-    Q4C <-->|"Suma por palabra"| CF
-    Q4C -->|"Top + EOF"| TOPQ
-    TOPQ -->|"Espera K EOF"| Q4M
-    Q4M -->|"Top 20 global + EOF<br/>count ↓; word ↑"| RQ
-    T -->|"Históricos ≤ 2020"| OLDQ
-    OLDQ -->|"Lotes + EOF"| Q5A
-    Q5A ---|"Suma y cantidad"| SUM
-    Q5A -->|"Parcial + EOF"| PARTQ
-    PARTQ -->|"Espera N EOF"| Q5G
-    Q5G -->|"Promedio entero"| EX
-    EX -->|"Difunde"| AQ
+    IMG <-->|"Cache completa<br/>reusa hasta confirmar"| IF
+    IMG -->|"Chunks (seq, last)<br/>o error terminal por request_id"| RQ
+    T -->|"1 batch por shard, incluso vacío<br/>fnv32a(word) % K"| VQ
+    VQ -->|"Batches 1..T<br/>+ EOF(T)"| Q3
+    Q3 ---|"Dedup batch_id<br/>marca idiomas"| VSTATE
+    Q3 -->|"Resultados: join_id + batch_id<br/>cierra tras EOF(T) + batches 1..T · luego EOF(join_id)"| RQ
+    T -->|"1 batch por shard, incluso vacío<br/>fnv32a(word) % K"| WQ
+    WQ -->|"Batches 1..T<br/>+ EOF(T)"| Q4C
+    Q4C <-->|"Dedup batch_id<br/>suma por palabra"| CF
+    Q4C -->|"1 top + shard<br/>tras EOF(T) + batches 1..T"| TOPQ
+    TOPQ -->|"K shards únicos<br/>sin EOF"| Q4M
+    Q4M -->|"Top global + 1 EOF<br/>tras K shards únicos · count ↓; word ↑"| RQ
+    T -->|"1 mensaje por batch<br/>incluso vacío"| OLDQ
+    OLDQ -->|"Batch / EOF(T)<br/>incluye vacíos"| Q5A
+    Q5A ---|"Cierra: EOF(T) +<br/>batches asignados"| SUM
+    Q5A -->|"1 parcial por shard<br/>sin EOF"| PARTQ
+    PARTQ -->|"Dedup por shard<br/>espera K únicos"| Q5G
+    Q5G -->|"Promedio entero · confirm<br/>Sin históricos: 0"| EX
+    EX -->|"Difusión confirmada"| AQ
     AQ -->|"Promedio"| Q5F
-    T -->|"Recientes &gt; 2020<br/>URL y n_words"| CQ
-    CQ -->|"Selecciona n_words &gt; promedio"| Q5F
-    Q5F <-->|"Guarda pendientes<br/>Lee y borra al filtrar"| F5
-    Q5F ---|"Promedio / fin"| U
-    Q5F -->|"URL y word_count<br/>EOF tras procesar pendientes"| RQ
-    RQ -->|"Busca sesión; cuenta EOF por consulta y réplica"| GW
+    T -->|"1 mensaje por batch<br/>incluso vacío"| CQ
+    CQ -->|"1 réplica por batch, incluso vacío<br/>EOF(T) se ignora · n_words &gt; promedio"| Q5F
+    Q5F <-->|"Retiene antes<br/>del promedio"| F5
+    Q5F ---|"Promedio + drenado"| U
+    Q5F -->|"1 resultado por batch_id, incluso vacío<br/>confirm → ACK"| RQ
+    RQ -->|"Dedup por identidad<br/>actualiza cierres Q1–Q5"| GW
     classDef control fill:#edf7f3,stroke:#438d78,color:#2d475d;
     class Q1,LB,Q2,IMG,C,RX,GW,Q3,CN,Q4C,Q4M,T,Q5A,Q5G,Q5F control;
     classDef boundary fill:#eaf3fd,stroke:#368be6,color:#2d475d;
