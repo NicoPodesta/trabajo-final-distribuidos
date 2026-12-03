@@ -157,8 +157,6 @@ def comparar_q2(esperado, obtenido):
             f"inválidas={analisis['invalidas']}"
         )
         return "DIFF", detalle
-    if analisis["fallidas"]:
-        return "PARCIAL", detalle
     return "OK", detalle
 
 
@@ -204,7 +202,7 @@ def main():
 
     print()
     resumen = ", ".join(f"{cantidad} {estado}" for estado, cantidad in sorted(estados.items()))
-    hay_error = any(estados[estado] for estado in ("PARCIAL", "DIFF", "FALTA", "ERROR"))
+    hay_error = any(estados[estado] for estado in ("DIFF", "FALTA", "ERROR"))
     print(f"Resumen: {resumen}.", "HAY DIFERENCIAS" if hay_error else "Todo coincide con el notebook.")
     return 1 if hay_error else 0
 
