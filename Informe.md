@@ -574,7 +574,36 @@ Cada etapa toma un mensaje de su cola de entrada, lo procesa y publica el result
 * **Alternativas descartadas:** *publicar sin confirmaciones.* Deja el hueco de la falla de arriba: un mensaje de entrada borrado con un resultado que nunca llegó.
 * **Implementación:** `common/middleware` (`CreateConfirmedQueueMiddleware` y `Connections.ConfirmedQueue`) y cada worker en el punto donde publica.
 
-<!-- TODO: lo que sigue es texto viejo, se reordena en 4.8 a 4.10 según el esqueleto (ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
+### 4.8. Liberación del estado de una consulta: `ABORT`, `COMPLETE` y tombstones
+
+Cuando una consulta termina o se abandona, cada etapa tiene que liberar lo que guardó de ese cliente, en memoria y en su WAL. Pasa en dos casos: la sesión completó las cinco consultas, o el cliente o el Gateway cayeron y la sesión quedó cortada. El único que sabe que una sesión terminó es el Gateway, así que es quien avisa al resto.
+
+* **Falla que resuelve:** sin liberar, la memoria y el WAL crecerían con cada consulta. Además, un mensaje atrasado o reentregado de un cliente que ya se liberó volvería a crear su estado y su WAL, y quedaría sin dueño para siempre.
+* **Cómo funciona:**
+  * **Aviso:** cuando la sesión de un cliente termina, el Gateway publica en el exchange de control un mensaje de texto plano, `COMPLETE <clientID>` si la sesión completó las cinco consultas o `ABORT <clientID>` si se cortó.
+  * **Cola de control por réplica:** cada réplica con estado consume su propia cola, `control_<réplica>` (por ejemplo `control_q4_word_counter_1`), así que cada aviso les llega a todas. Las colas tienen nombre fijo y no son exclusivas: existen aunque la réplica esté caída, y el aviso queda esperando hasta que vuelve. El Gateway las declara al arrancar para todas las réplicas, así existen aunque alguna todavía no haya arrancado.
+  * **Qué hace la réplica con el aviso**, igual para `ABORT` y `COMPLETE`:
+    1. Agrega un tombstone del cliente.
+    2. Descarta su estado en memoria.
+    3. Borra su WAL.
+    4. Envía el `ACK`.
+
+    Si algún paso falla, la réplica se marca con error y se reinicia (4.3). Como no hubo `ACK`, RabbitMQ reentrega el aviso, y repetir los pasos no tiene efecto adicional.
+  * **Tombstone:** una marca persistente que dice "este cliente ya terminó". Antes de procesar un mensaje, cada etapa busca el `clientID` entre sus tombstones: si está, lo descarta sin crear estado. Una etapa que cierra una consulta por sí misma, al emitir su resultado, también escribe el tombstone.
+  * **TTL:** el `clientID` es único por sesión (`<gatewayID>_<uuid>`) y no se reutiliza, así que el tombstone solo tiene que cubrir el tiempo durante el cual todavía puede llegar un mensaje atrasado o reentregado de esa sesión. Cada tombstone guarda el momento en que se creó, y pasado el TTL se considera inexistente.
+  * **Borrado:** cuando la etapa arranca, reescribe sus tombstones conservando solo los vigentes. Escribe la versión nueva aparte y la reemplaza de una sola vez, de modo que una caída en el medio deja la versión anterior intacta.
+  * Si el Gateway cae antes de avisar, al reiniciar publica `ABORT` de las sesiones que dejó abiertas (4.9).
+* **Configuración:** `TOMBSTONE_TTL` (1 h), en cada etapa.
+* **Límites:**
+  * Los tombstones vencidos solo se eliminan del archivo cuando la etapa se reinicia. Hasta entonces siguen ahí, ocupando unos pocos bytes por cliente, y se ignoran.
+  * El TTL supone que pasada una hora ya no queda en RabbitMQ ningún mensaje de ese cliente. Si llegara uno, recrearía su estado y no habría quien lo libere.
+* **Implementación:**
+  * `common/control`: declaración de las colas y listener de los avisos.
+  * `common/messageprotocol/inner/control.go`: formato del aviso.
+  * `publishControl` en el Gateway.
+  * `common/tombstone`: los tombstones se guardan en `tombstones.log`, con el formato del WAL (4.6), donde el campo `n` es el momento de creación, en segundos, y el cuerpo es el `clientID`.
+
+<!-- TODO: lo que sigue es texto viejo, se reordena en 4.9 y 4.10 según el esqueleto (caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
 
 <!-- NOTAS desde Q1, para la sección 4: (1) el filter no tiene WAL: solo tombstones persistentes (`tombstones.log`) y escucha su cola de control `q1_filter_<id>` para ABORT/COMPLETE. (2) Publica los resultados con publisher confirms antes de hacer ACK. (3) Ignora el EOF "legacy" que pudiera llegar por `article_dates`. (4) El gateway deduplica los resultados de Q1 por `batch_id` con `batchTracker` y cierra al completar 1..T. -->
 
@@ -585,13 +614,6 @@ Cada etapa toma un mensaje de su cola de entrada, lo procesa y publica el result
 <!-- NOTAS desde Q4, para la sección 4: Q4 Word Counter: WAL por cliente con cada batch recibido tal cual, y snapshot cada 100 registros (JSON con los conteos, la marca de agua y el total) para acotar el log y la recuperación; tombstones y cola de control `q4_word_counter_<k>`; publica el top con confirms y registra `EMITIDO` después, para no reemitir. Q4 Top 20 Merger: WAL con el top recibido de cada shard y `EMITIDO`; tombstones y cola de control; un top repetido no se cuenta dos veces. Si un contador cae después de publicar y antes de `EMITIDO`, reemite el top y el Merger lo toma una sola vez. -->
 
 <!-- NOTAS desde Q5, para la sección 4: Q5 Avg Partial: WAL por cliente con cada batch recibido tal cual y snapshot cada 100 registros (suma, cantidad, marca de agua y total); tombstones, cola de control, confirms y `EMITIDO`; un batch reentregado cae en el mismo partial y se descarta por la marca de agua. Q5 Avg Aggregator: WAL con el parcial de cada shard y `EMITIDO`; tombstones y cola de control; el promedio se publica a colas con nombre (`q5_average_<i>`) declaradas por el propio Aggregator, así que no se pierde si un filter está caído. Q5 Filter: WAL por cliente con los artículos retenidos (`kindArticles`), el promedio (`kindAverage`) y `kindDrained`; al recuperar, si había promedio sin `kindDrained` termina el drenado (puede republicar: at-least-once, el Gateway descarta los batches repetidos); tras el promedio publica directo y sin WAL; tombstones, cola de control y confirms. Si un contador de promedio llega repetido al filter, es inocuo. -->
-
-### Pendiente C. Liberación de recursos: canal `COMPLETE` / `ABORT` y `tombstones`
-
-Para evitar que queden archivos o estructuras en RAM cuando una consulta termina o cuando un cliente se desconecta a mitad de camino, combinamos dos mecanismos:
-
-1. **Exchange fanout de control (`common/control`):** cuando una sesión del Gateway finaliza (ya sea por completar las cinco consultas o por corte/reinicio), el Gateway publica `COMPLETE` o `ABORT` con el `clientID` en un exchange fanout con *publisher confirms*. Cada réplica de cada filtro y worker stateful tiene su propia cola con nombre bindeada a ese exchange (predeclarada desde el Gateway para que no se pierdan avisos si una réplica estaba reiniciando), garantizando que el aviso llegue a **todas** las réplicas.
-2. **Tombstone persistentes (`common/tombstone`):** al recibir `COMPLETE` o `ABORT` (o al emitir su salida final), cada worker persiste el `clientID` en `tombstones.log` (con `fsync`), libera la memoria de ese cliente y borra el directorio de su WAL en disco (en `q2_image_fetcher`, además, cancela descargas HTTP en curso y limpia la caché de esa sesión). Si luego arriba un mensaje rezagado o reentregado de ese `clientID` desde RabbitMQ, la tombstone hace que se descarte inmediatamente sin recrear estado ni WAL. Las tombstones expiran por TTL (`TOMBSTONE_TTL=1h`) y se compactan automáticamente para acotar el tamaño del archivo.
 
 ### Pendiente E. Apagado ordenado (`Graceful Shutdown`)
 
