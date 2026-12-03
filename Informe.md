@@ -165,6 +165,7 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 
 * **Colas compartidas:** las `N` réplicas de una etapa las consumen en competencia (`article_dates`, `article_sections`, `abstracts`, `recent_articles`). Cada mensaje lo procesa una sola, la que esté libre.
 * **Colas con afinidad:** cada una de las `K` réplicas de una etapa tiene su propia cola, `<nombre>_<k>` con `k` de 0 a `K-1`, y la consume ella sola (`vocabulary_<k>`, `word_counts_<k>`, `historical_counts_<k>`, `image_downloads_<k>`). Quien publica elige la cola con una clave, por ejemplo `fnv32a(word) % K`, así que una misma clave llega siempre a la misma réplica. Por eso `K`, la cantidad de réplicas de la etapa que consume la cola, no cambia mientras el sistema corre: si cambiara, la misma palabra iría a otra réplica.
+* **Difusión a todas las réplicas:** el promedio de Q5 y los avisos de control (`ABORT` y `COMPLETE`) tienen que llegarle a todas las réplicas de una etapa. Para eso se publican en un exchange y cada réplica tiene su propia cola enlazada a él, así que cada una recibe una copia. Se comporta como un fanout, aunque se resuelve con exchanges *direct* y una clave de enrutamiento por réplica.
 * **Confirmación y `prefetch`:** un consumidor confirma cada mensaje (`ack`) recién cuando terminó de procesarlo; hasta entonces RabbitMQ lo conserva. El `prefetch` es la cantidad de mensajes sin confirmar que RabbitMQ puede entregarle por adelantado a un consumidor. En la configuración de evaluación vale 4 en Q1 Filter y Q2 Filter, y 20 en el Tokenizer, Q3 Vocabulary Join, Q4 Word Counter, Q5 Avg Partial y Q5 Filter.
 
 *Monitoreo.* Los procesos responden pings por UDP: `PING:<nonce>` y la respuesta `PONG:<nonce>`. Entre los monitores, el algoritmo Bully usa TCP con un mensaje binario de 8 bytes (`tipo` y `id` del emisor, ambos `uint32`): `ELECTION` (1), `OK` (2), `COORDINATOR` (3) y `HEARTBEAT` (4). Ambos se explican en la sección 4.
@@ -347,21 +348,56 @@ Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en
 
 ### 3.8. Q5 — Artículos recientes por encima del promedio histórico
 
-<!-- TODO: reescribir como ficha (Qué hace, Mensajes, Replicación, Estado, Termina cuando, Decisiones), conservando las decisiones y las figuras. -->
-
 ![Diagrama de robustez de Q5](Diagramas/Robustez/DIagrama-robustez-q5.png)
 *Figura 12 — Robustez de Q5 (fuente en [DIagrama-robustez-q5.mmd](Diagramas/Robustez/DIagrama-robustez-q5.mmd)).*
 
-Q5 divide el trabajo en dos caminos paralelos que convergen en `q5_filter`:
+<!-- TODO figura 12 (Q5): sacar "Cierre por conteo", "Espera N EOF", "N filtros, N EOF" y "EOF tras procesar pendientes"; el archivo `filter_<id>/<client_id>.jsonl` ahora es un WAL; `historical_counts` son K colas con afinidad por `batch_id mod K`, no "1 cola · N consumidores"; el exchange `q5_average` se explica como difusión (ver 3.1). -->
 
-* **Rama histórica ($\le 2020$):** el `Tokenizer` distribuye los conteos de palabras de artículos históricos entre las réplicas de `q5_avg_partial` usando `common/batchshard` (`batch_id mod R`). Elegimos particionamiento determinístico por `batch_id` (en lugar de cola compartida) porque `q5_avg_partial` acumula suma y cantidad en su WAL local: para que una reentrega no sume dos veces el mismo batch, el mismo `batch_id` siempre debe caer en la misma réplica. Cada parcial suma palabras y artículos (nunca promediamos promedios parciales) y, al completar su subconjunto de batches para `total_batches`, envía `(sum, count)` a `q5_avg_aggregator`. Cuando el aggregator reúne todos los shards, calcula el promedio global y lo difunde por el exchange fanout `q5_average` a todas las réplicas de `q5_filter`.
-* **Rama reciente ($\ge 2021$):** los artículos recientes van a la cola compartida `recent_articles`, consumida por todas las réplicas de `q5_filter`. Si el promedio todavía no llegó, el filtro persiste los batches en su WAL en disco para no acumularlos en RAM; en cuanto recibe el promedio por `q5_average`, drena los batches retenidos, filtra los que superan el promedio y publica un resultado por `batch_id` (aunque vacío) hacia el Gateway. Los batches que llegan después del promedio se filtran y publican directamente. Igual que en Q1, el Gateway ya conoce `abstractBatches` y cierra Q5 por `batchTracker` sin necesidad de esperar EOFs de `q5_filter`.
+Q5 compara dos grupos de artículos que llegan por caminos separados: los de hasta 2020, con los que se calcula el promedio histórico de palabras por abstract, y los desde 2021, que se comparan contra ese promedio. Los recientes pueden llegar antes de que el promedio esté calculado, así que el Q5 Filter los retiene hasta que llega.
+
+**Q5 Avg Partial**
+
+* **Qué hace:** suma las palabras y cuenta los artículos históricos de los batches que le tocan, y publica su suma y su cantidad.
+* **Mensajes:** consume `historical_counts_<k>`: la cantidad de palabras del abstract de cada artículo hasta 2020. Publica en `avg_partials` `(shard, sum, count)`.
+* **Replicación:** se puede replicar. El batch `batch_id` va al Q5 Avg Partial número `batch_id mod K`, que tiene su propia cola (cola con afinidad, ver 3.1).
+* **Estado:** por cliente, la suma y la cantidad acumuladas y qué batches ya vio.
+* **Termina cuando:** recibió el EOF con `T` y vio todos los batches que le corresponden. Entonces publica su suma y su cantidad.
+* **Decisiones:**
+  * **Suma y cantidad, no promedios:** nunca se promedian promedios parciales. Se suman las sumas y las cantidades y se divide al final.
+  * **Afinidad por `batch_id`:** un batch que se reentrega cae siempre en el mismo Q5 Avg Partial, que lo reconoce como repetido y no lo suma dos veces.
+
+**Q5 Avg Aggregator**
+
+* **Qué hace:** junta los parciales de todos los Q5 Avg Partial, calcula el promedio histórico del cliente y lo difunde a los Q5 Filter.
+* **Mensajes:** consume `avg_partials`. Publica el promedio del cliente, un único valor, en el exchange `q5_average`, que lo difunde a todos los Q5 Filter (ver 3.1).
+* **Replicación:** es único, porque necesita los parciales de todos los shards de un cliente.
+* **Estado:** por cliente, el parcial recibido de cada shard.
+* **Termina cuando:** tiene el parcial de cada uno de los `K` shards. Entonces calcula y publica el promedio.
+* **Decisiones:**
+  * **Un parcial por shard:** si el mismo parcial llega dos veces se toma una sola vez.
+  * **Promedio entero:** `suma / cantidad`, truncado. Como la cantidad de palabras es entera, `n_words > promedio` da lo mismo con el promedio exacto o con el truncado. Si el cliente no tiene artículos hasta 2020, el promedio es 0.
+  * **Difusión del promedio:** cualquier réplica de Q5 Filter puede recibir artículos recientes de un cliente, así que todas necesitan el promedio de ese cliente. Por eso el Aggregator no lo envía a una réplica en particular: lo difunde a todas.
+
+**Q5 Filter**
+
+* **Qué hace:** selecciona los artículos desde 2021 cuya cantidad de palabras supera el promedio histórico del cliente.
+* **Mensajes:** consume los artículos recientes de `recent_articles` (`url`, `n_words`) y, por separado, el promedio de cada cliente, que le llega a su cola `q5_average_<i>` (una por réplica, ver 3.1). Publica en `results_<gatewayID>` un resultado por batch, `(url, word_count)` de los que superan el promedio, aunque no haya ninguno.
+* **Replicación:** se puede replicar. Las `N` réplicas compiten por `recent_articles` y el promedio llega a todas.
+* **Estado:** por cliente, el promedio y los artículos que llegaron antes que él, guardados en disco para no acumularlos en memoria.
+* **Termina cuando:** no cierra la consulta: el Gateway cierra Q5 al recibir los `T` batches (ver 3.2).
+* **Decisiones:**
+  * **Retener hasta tener el promedio:** al llegar, se publican los que superan estrictamente el promedio. Desde entonces cada batch nuevo se filtra y se publica directo, sin retener.
+  * **Un resultado por batch, aunque vacío:** igual que Q1, así el Gateway sabe que el batch se procesó.
 
 ![Diagrama de actividad de Q5 Filter](Diagramas/actividad/actividad%20q5-filter.png)
-*Figura 13 — Manejo de candidatos retenidos y llegada del promedio en `q5_filter` (fuente en [actividad q5-filter.puml](Diagramas/actividad/actividad%20q5-filter.puml); pendiente actualizar el cierre por `batch_id`).*
+*Figura 13 — Manejo de candidatos retenidos y llegada del promedio en el Q5 Filter (fuente en [actividad q5-filter.puml](Diagramas/actividad/actividad%20q5-filter.puml)).*
+
+<!-- TODO figura 13 (Q5, actividad): sacar la "barrera de conteo (`q5_filter_control`)", el `pendingStore`, las tandas de 1000 artículos y el EOF de Q5; el filter no emite EOF, el Gateway cierra por batch_id. -->
 
 ![Diagrama de secuencia de Q5](Diagramas/secuencia/secuencia%20q5-promedio.png)
 *Figura 14 — Convergencia del cálculo del promedio global y el filtrado de recientes en Q5 (fuente en [secuencia q5-promedio.puml](Diagramas/secuencia/secuencia%20q5-promedio.puml)).*
+
+<!-- TODO figura 14 (Q5, secuencia): sacar "EOF(Q5)" y "al recibir el promedio Y el EOF de recientes se completa la consulta"; el cierre lo hace el Gateway al ver los T batches. -->
 
 ---
 
@@ -385,6 +421,8 @@ En lugar de coordinar el cierre con barreras entre réplicas de una misma etapa,
 <!-- NOTAS desde Q3, para la sección 4: Q3 Vocabulary Join: WAL incremental por cliente (`kindQ3Input`, `kindQ3ResultConfirmed`, `kindQ3EOFConfirmed`); al recuperar reenvía solo los resultados no confirmados y el EOF si faltaba; tombstones y cola de control; healthcheck y está en los TARGETS del monitor; confirma el mensaje recién después de procesarlo y publicar sus resultados; ante un mensaje inválido o un error de publicación lo rechaza con reencolado y detiene el consumo. Gateway: descarta resultados repetidos por (`join_id`, `batch_id`) y EOF repetidos por `join_id`. -->
 
 <!-- NOTAS desde Q4, para la sección 4: Q4 Word Counter: WAL por cliente con cada batch recibido tal cual, y snapshot cada 100 registros (JSON con los conteos, la marca de agua y el total) para acotar el log y la recuperación; tombstones y cola de control `q4_word_counter_<k>`; publica el top con confirms y registra `EMITIDO` después, para no reemitir. Q4 Top 20 Merger: WAL con el top recibido de cada shard y `EMITIDO`; tombstones y cola de control; un top repetido no se cuenta dos veces. Si un contador cae después de publicar y antes de `EMITIDO`, reemite el top y el Merger lo toma una sola vez. -->
+
+<!-- NOTAS desde Q5, para la sección 4: Q5 Avg Partial: WAL por cliente con cada batch recibido tal cual y snapshot cada 100 registros (suma, cantidad, marca de agua y total); tombstones, cola de control, confirms y `EMITIDO`; un batch reentregado cae en el mismo partial y se descarta por la marca de agua. Q5 Avg Aggregator: WAL con el parcial de cada shard y `EMITIDO`; tombstones y cola de control; el promedio se publica a colas con nombre (`q5_average_<i>`) declaradas por el propio Aggregator, así que no se pierde si un filter está caído. Q5 Filter: WAL por cliente con los artículos retenidos (`kindArticles`), el promedio (`kindAverage`) y `kindDrained`; al recuperar, si había promedio sin `kindDrained` termina el drenado (puede republicar: at-least-once, el Gateway descarta los batches repetidos); tras el promedio publica directo y sin WAL; tombstones, cola de control y confirms. Si un contador de promedio llega repetido al filter, es inocuo. -->
 
 ### 4.2. Persistencia de estado y control de duplicados (WAL)
 
