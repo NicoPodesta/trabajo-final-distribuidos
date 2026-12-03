@@ -1,0 +1,49 @@
+@startuml
+autonumber
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+hide footbox
+
+title Secuencia · WAL: recuperación antes de consumir
+
+participant "Etapa con Estado\n(walstage)" as STAGE
+database "Persistencia Local\nWAL · Snapshot · Tombstone" as DISK
+queue "RabbitMQ\nSalida" as Q_OUT
+
+STAGE -> DISK : por cada cliente: ¿tombstone vigente?
+DISK --> STAGE : sí | no
+
+note right of DISK #LightYellow
+  Sí → borrar WAL + fsync del directorio
+  y pasar al siguiente cliente.
+end note
+
+STAGE -> DISK : si no: cargar último snapshot completo\n+ replay del tail válido
+
+opt El último registro quedó cortado
+  STAGE -> DISK : truncar WAL\n+ fsync (flush a disco)
+end
+
+STAGE -> STAGE : reconstruir estado y estado de emisión
+
+alt Contiene EMITIDO
+  STAGE -> DISK : agregar tombstone\n+ fsync (flush a disco)
+  STAGE -> DISK : borrar WAL\n+ fsync del directorio
+else Cerró, pero falta EMITIDO
+  STAGE -> Q_OUT : republicar resultado(s)
+  Q_OUT --> STAGE : publisher confirm(s) de salida
+  STAGE -> DISK : append EMITIDO\n+ fsync (flush a disco)
+  STAGE -> DISK : agregar tombstone\n+ fsync (flush a disco)
+  STAGE -> DISK : borrar WAL\n+ fsync del directorio
+else Consulta todavía abierta
+  note over STAGE, DISK #LightGreen
+    Conserva el estado reconstruido y comienza a consumir.
+  end note
+end
+
+note over STAGE, Q_OUT
+  Una entrada que quedó sin ACK será reentregada;
+  el watermark la descarta si ya estaba aplicada.
+end note
+@enduml

@@ -1,0 +1,39 @@
+@startuml
+autonumber
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+hide footbox
+
+title Secuencia · WAL: orden de procesamiento
+
+queue "RabbitMQ\nEntrada" as Q_IN
+participant "Etapa con Estado\n(walstage)" as STAGE
+database "Persistencia Local\nWAL · Snapshot · Tombstone" as DISK
+queue "RabbitMQ\nSalida" as Q_OUT
+
+Q_IN -> STAGE : mensaje(clientID, batch_id)
+STAGE -> STAGE : validar: decodificar → ¿tombstone? → ¿duplicado?\n[si descarta → ACK]
+
+STAGE -> DISK : append INPUT(batch)\n+ fsync (flush a disco)
+STAGE -> STAGE : aplicar al estado en memoria
+
+alt La consulta sigue abierta
+  opt Corresponde guardar snapshot
+    STAGE -> DISK : snapshot.tmp → fsync (flush a disco)\n nuevo WAL → fsync (flush a disco)\n rename atómico → fsync del directorio
+  end
+else La consulta cierra
+  STAGE -> Q_OUT : publicar resultado(s)
+  Q_OUT --> STAGE : publisher confirm(s) de salida
+  STAGE -> DISK : append EMITIDO\n+ fsync (flush a disco)
+  STAGE -> DISK : agregar tombstone\n+ fsync (flush a disco)
+  STAGE -> DISK : borrar WAL\n+ fsync del directorio
+end
+
+STAGE -> Q_IN : ACK de entrada (siempre al final)
+
+note over Q_IN, Q_OUT #LightYellow
+  Si cae antes del ACK, RabbitMQ reentrega. Si la salida ya estaba confirmada,
+  el receptor deduplica la repetición por batch_id o shard.
+end note
+@enduml
