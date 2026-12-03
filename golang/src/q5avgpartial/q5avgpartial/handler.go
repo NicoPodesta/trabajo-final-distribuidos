@@ -78,3 +78,20 @@ func (partial *AvgPartial) apply(received update) (totals, bool) {
 func (partial *AvgPartial) discard(clientID string) {
 	delete(partial.clients, clientID)
 }
+
+func (partial *AvgPartial) snapshot(clientID string) ([]byte, error) {
+	state := partial.clients[clientID]
+	if state == nil {
+		return nil, fmt.Errorf("snapshot of unknown client %s", clientID)
+	}
+	return state.marshal()
+}
+
+func (partial *AvgPartial) restore(clientID string, data []byte) error {
+	state, err := unmarshalClientState(data)
+	if err != nil {
+		return fmt.Errorf("restoring client %s: %w", clientID, err)
+	}
+	partial.clients[clientID] = state
+	return nil
+}

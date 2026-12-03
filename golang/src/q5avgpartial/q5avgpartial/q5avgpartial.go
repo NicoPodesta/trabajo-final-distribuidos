@@ -25,6 +25,7 @@ type AvgPartialConfig struct {
 	DataDir          string
 	Prefetch         int
 	TombstoneTTL     time.Duration
+	SnapshotInterval int
 }
 
 type AvgPartial struct {
@@ -69,11 +70,14 @@ func NewAvgPartial(config AvgPartialConfig, markError func(error)) (partial *Avg
 		markError:             markError,
 	}
 	partial.stage, err = walstage.Open(config.DataDir, "q5 avg partial", config.TombstoneTTL, walstage.Handlers[update, totals]{
-		Decode:      partial.decode,
-		IsDuplicate: partial.isDuplicate,
-		Apply:       partial.apply,
-		Publish:     partial.publishPartial,
-		Discard:     partial.discard,
+		Decode:           partial.decode,
+		IsDuplicate:      partial.isDuplicate,
+		Apply:            partial.apply,
+		Publish:          partial.publishPartial,
+		Discard:          partial.discard,
+		SnapshotInterval: config.SnapshotInterval,
+		Snapshot:         partial.snapshot,
+		Restore:          partial.restore,
 	})
 	if err != nil {
 		return nil, err

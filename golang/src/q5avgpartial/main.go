@@ -41,6 +41,11 @@ func loadConfig() (q5avgpartial.AvgPartialConfig, error) {
 		return q5avgpartial.AvgPartialConfig{}, err
 	}
 
+	snapshotInterval, err := config.RequiredInt("Q5_SNAPSHOT_INTERVAL")
+	if err != nil {
+		return q5avgpartial.AvgPartialConfig{}, err
+	}
+
 	prefetch, err := config.OptionalInt("Q5_AVG_PARTIAL_PREFETCH", 1)
 	if err != nil {
 		return q5avgpartial.AvgPartialConfig{}, err
@@ -54,6 +59,7 @@ func loadConfig() (q5avgpartial.AvgPartialConfig, error) {
 		DataDir:          dataDir,
 		TombstoneTTL:     tombstoneTTL,
 		Prefetch:         prefetch,
+		SnapshotInterval: snapshotInterval,
 	}, nil
 }
 
