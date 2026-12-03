@@ -227,20 +227,20 @@ El notebook corre dentro de un contenedor Docker aislado (`scripts/Dockerfile`),
    python3 scripts/comparar.py
    ```
 
-   El script contrasta las salidas en `output/client_N/` contra `output_notebook/client_N/` para las cinco consultas (Q1 a Q5), validando coincidencia exacta de registros, ordenamiento y completitud. Para más detalles, consultar [scripts/README.md](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/scripts/README.md).
+   El script contrasta las salidas en `output/client_N/` contra `output_notebook/client_N/` para las cinco consultas (Q1 a Q5), validando coincidencia exacta de registros, ordenamiento y completitud. Para más detalles, consultar [scripts/README.md](scripts/README.md).
 
 ## Documentación de arquitectura y diseño
 
 Para un análisis detallado sobre el diseño del sistema, decisiones de particionado, modelo de concurrencia y el protocolo distribuido de sincronización:
 
-- **[Informe de Arquitectura y Escalabilidad (Informe.md)](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/Informe.md)**
-- **Diagramas de diseño** en [`Diagramas/`](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/Diagramas/):
-  - [Diagrama de Despliegue UML](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/Diagramas/Despliegue/Despliegue.png)
-  - [DAG de Transformación de Datos](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/Diagramas/DAG/tp-disenio-dag.mmd)
-  - [Diagramas C4 Model](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/Diagramas/C4Model/)
-  - [Diagramas de Robustez de Consultas](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/Diagramas/Robustez/)
-  - [Diagramas de Secuencia](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/Diagramas/secuencia/) (difusión de EOF, entrega fragmentada de imágenes y cómputo de promedios)
-  - [Diagramas de Actividades](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/Diagramas/actividad/)
+- **[Informe de Arquitectura (Informe.md)](Informe.md)**
+- **Diagramas de diseño** en [`Diagramas/`](Diagramas/):
+  - [Diagrama de Despliegue UML](Diagramas/Despliegue/Despliegue.png)
+  - [DAG de Transformación de Datos](Diagramas/DAG/tp-disenio-dag.mmd)
+  - [Diagramas C4 Model](Diagramas/C4Model/)
+  - [Diagramas de Robustez de Consultas](Diagramas/Robustez/)
+  - [Diagramas de Secuencia](Diagramas/secuencia/) (difusión de EOF, entrega fragmentada de imágenes y cómputo de promedios)
+  - [Diagramas de Actividades](Diagramas/actividad/)
 
 1. **Comparar resultados**:
 
@@ -248,4 +248,4 @@ Para un análisis detallado sobre el diseño del sistema, decisiones de particio
    python3 scripts/comparar.py
    ```
 
-   El script contrasta las salidas en `output/client_N/` contra `output_notebook/client_N/` para las cinco consultas (Q1 a Q5), validando coincidencia exacta de registros, ordenamiento y completitud. Para más detalles, consultar [scripts/README.md](file:///home/nicop/uba/distribuidos/trabajo-final-distribuidos/scripts/README.md).
+   El script contrasta las salidas en `output/client_N/` contra `output_notebook/client_N/` para las cinco consultas (Q1 a Q5), validando coincidencia exacta de registros, ordenamiento y completitud. Para más detalles, consultar [scripts/README.md](scripts/README.md).

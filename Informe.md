@@ -7,7 +7,7 @@
 
 ## 1. Introducción
 
-Este informe describe la arquitectura del sistema distribuido que desarrollamos para analizar grandes volúmenes de artículos de Wikipedia en inglés y francés. El sistema permite que varios clientes envíen sus datasets en simultáneo y ejecuta cinco consultas en paralelo sobre cada conjunto de datos, manteniendo estrictamente aisladas las sesiones y sus resultados:
+Este informe describe la arquitectura del sistema distribuido que desarrollamos para analizar grandes volúmenes de artículos de Wikipedia en inglés y francés. El sistema permite que varios clientes envíen sus datasets en simultáneo y ejecuta cinco consultas en paralelo sobre cada conjunto de datos, y mantiene aislados los resultados de cada cliente. También tolera la caída de cualquiera de sus componentes sin perder ni repetir resultados:
 
 * **Q1 (Artículos históricos en inglés):** URL y fecha de modificación de los artículos en inglés modificados hasta 2020 inclusive.
 * **Q2 (Biografías con imagen):** nombre, URL e imagen descargada desde Wikimedia para los artículos hasta 2020 que incluyan una sección *biography* o *biographie*.
@@ -108,7 +108,7 @@ El Compose se genera con `generar-compose.sh`, que recibe la cantidad de réplic
 
 Cada componente es un ejecutable propio bajo `golang/src/`. Lo que comparten está en `golang/src/common/`:
 
-* `config`, `logger`, `shutdown`: Para arranque y cierre de cualquier proceso, config parsea las variables de entorno, el nivel de log por `LOG_LEVEL` y el cierre ordenado ante `SIGTERM`.
+* `config`, `logger`, `shutdown`: el arranque y el cierre de cualquier proceso. Leen las variables de entorno, fijan el nivel de log (`LOG_LEVEL`) y cierran de forma ordenada ante `SIGTERM`.
 * `article`, `result`: los tipos del dominio. El artículo y el resultado de cada consulta.
 * `messageprotocol/external`: protocolo binario sobre TCP entre cliente, load balancer y gateway.
 * `messageprotocol/inner`: mensajes JSON entre etapas, uno por cola.
@@ -117,7 +117,7 @@ Cada componente es un ejecutable propio bajo `golang/src/`. Lo que comparten est
 * `healthcheck`: responde los pings UDP de los monitores y permite que un proceso deje de responder cuando detecta un error propio.
 * `wal`, `walstage`: registro en disco por cliente y lo necesario para recuperar estado.
 * `watermark`, `batchshard`: qué `batch_id` ya se procesaron y a qué réplica le toca cada uno (`batch_id mod K`).
-* `control`, `tombstone`: liberan el estado de un cliente cuya sesión terminó o murió mendiante un mensaje `COMPLETE` o `ABORT` desde el gateway a otros componentes con estado. Se crea un archivo Tombstone en el componente donde se registra que proceso se encuentra muerto.
+* `control`, `tombstone`: liberan el estado de un cliente cuando su sesión terminó o se cortó. El Gateway avisa con `COMPLETE` o `ABORT`, y cada etapa borra lo que guardó de ese cliente y registra en un tombstone que ya terminó, para descartar mensajes atrasados (4.8).
 
 ---
 
@@ -213,14 +213,12 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 ![Diagrama de robustez de Q1](Diagramas/Robustez/DIagrama-robustez-q1.png)
 *Figura 6 — Robustez de Q1 (fuente en [DIagrama-robustez-q1.mmd](Diagramas/Robustez/DIagrama-robustez-q1.mmd)).*
 
-<!-- TODO figura 6 (Q1): la leyenda "EOF tras cierre coordinado" y "N filtros, filter_id único" ya no aplican; Q1 no emite EOF, el gateway cierra por batch_id. -->
-
 **Q1 Filter**
 
 * **Qué hace:** filtra los artículos en inglés modificados hasta 2020 inclusive y devuelve `url` y `date_modified`.
 * **Mensajes:** consume `article_dates` y publica en `results_<gatewayID>` un resultado por batch, con su `batch_id`.
 * **Replicación:** se puede replicar. Las réplicas compiten por `article_dates`.
-* **Estado:** ninguno.
+* **Estado:** ninguno, salvo los tombstones de los clientes que terminaron (4.8).
 * **Termina cuando:** no cierra la consulta: el Gateway cierra Q1 al recibir los `T` batches (ver 3.2).
 * **Decisiones:** publica un resultado por batch aunque no haya coincidencias, así el Gateway distingue "sin resultados" de "todavía no llegó". Por eso Q1 no necesita un EOF en `article_dates`.
 
@@ -229,8 +227,6 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 ![Diagrama de robustez de Q2](Diagramas/Robustez/DIagrama-robustez-q2.png)
 *Figura 7 — Robustez de Q2 (fuente en [DIagrama-robustez-q2.mmd](Diagramas/Robustez/DIagrama-robustez-q2.mmd)).*
 
-<!-- TODO figura 7 (Q2): sacar "EOF" de las leyendas ("Pedidos + EOF", "EOF sin descargas pendientes"), "fetcher_id único" y "round-robin" (el fetcher se elige por hash de clientID y request_id). Agregar el manifiesto de batch hacia el Gateway. -->
-
 Q2 se divide en dos etapas para no consultar Internet por artículos que no cumplen el filtro: el Q2 Filter decide qué imágenes hay que bajar y el Image Fetcher las baja.
 
 **Q2 Filter**
@@ -238,7 +234,7 @@ Q2 se divide en dos etapas para no consultar Internet por artículos que no cump
 * **Qué hace:** selecciona los artículos modificados hasta 2020 inclusive que tienen una sección `biography` o `biographie` y una referencia de imagen.
 * **Mensajes:** consume `article_sections`. Por cada artículo seleccionado publica un pedido en `image_downloads_<k>` (`request_id`, `name`, `url`, `image_ref`). Por cada batch publica además un manifiesto para el Gateway, con el `batch_id` y los `request_id` de ese batch, aunque la lista esté vacía.
 * **Replicación:** se puede replicar. Las réplicas compiten por `article_sections`.
-* **Estado:** ninguno.
+* **Estado:** ninguno, salvo los tombstones de los clientes que terminaron (4.8).
 * **Termina cuando:** no cierra la consulta: el Gateway la cierra al recibir los manifiestos de 1 a `T` y todas las imágenes que declaran (ver 3.2).
 * **Decisiones:**
   * **`request_id` determinístico:** `<batch_id>:<índice>`. Si un batch se reentrega, genera los mismos pedidos.
@@ -304,8 +300,6 @@ Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en
 ![Diagrama de robustez de Q3](Diagramas/Robustez/DIagrama-robustez-q3.png)
 *Figura 10 — Robustez de Q3 (fuente en [DIagrama-robustez-q3.mmd](Diagramas/Robustez/DIagrama-robustez-q3.mmd)).*
 
-<!-- TODO figura 10 (Q3): "EOF tras T Tokenizers" ya no aplica; el join cierra cuando conoce T y vio los batches de 1 a T. Se mantiene "K Joins, K EOF". -->
-
 **Q3 Vocabulary Join**
 
 * **Qué hace:** devuelve las palabras que aparecen tanto en abstracts en inglés como en francés de un mismo cliente, sin repetir y sin filtrar por fecha.
@@ -322,8 +316,6 @@ Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en
 
 ![Diagrama de robustez de Q4](Diagramas/Robustez/DIagrama-robustez-q4.png)
 *Figura 11 — Robustez de Q4 (fuente en [DIagrama-robustez-q4.mmd](Diagramas/Robustez/DIagrama-robustez-q4.mmd)).*
-
-<!-- TODO figura 11 (Q4): sacar "Tops + EOF" y "Top global tras K EOF": los Q4 Word Counter no envían EOF al Merger; el Merger cierra cuando tiene el top de cada uno de los K shards. -->
 
 **Q4 Word Counter**
 
@@ -350,8 +342,6 @@ Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en
 
 ![Diagrama de robustez de Q5](Diagramas/Robustez/DIagrama-robustez-q5.png)
 *Figura 12 — Robustez de Q5 (fuente en [DIagrama-robustez-q5.mmd](Diagramas/Robustez/DIagrama-robustez-q5.mmd)).*
-
-<!-- TODO figura 12 (Q5): sacar "Cierre por conteo", "Espera N EOF", "N filtros, N EOF" y "EOF tras procesar pendientes"; el archivo `filter_<id>/<client_id>.jsonl` ahora es un WAL; `historical_counts` son K colas con afinidad por `batch_id mod K`, no "1 cola · N consumidores"; el exchange `q5_average` se explica como difusión (ver 3.1). -->
 
 Q5 compara dos grupos de artículos que llegan por caminos separados: los de hasta 2020, con los que se calcula el promedio histórico de palabras por abstract, y los desde 2021, que se comparan contra ese promedio. Los recientes pueden llegar antes de que el promedio esté calculado, así que el Q5 Filter los retiene hasta que llega.
 
@@ -411,7 +401,7 @@ Un contenedor puede caer en cualquier punto de su ejecución, sin apagado ordena
 
 * **Caída de cualquier contenedor propio:** un Q4 Word Counter muere a mitad de un batch, o un Gateway muere con sesiones abiertas.
 * **Caídas superpuestas:** un contenedor puede estar caído mientras otro se recupera, y el mismo contenedor puede volver a caer mientras recupera su estado.
-* **Caída del cliente o del Gateway:** la consulta no se retoma. Vuelve a empezar como una consulta nueva y el sistema libera lo que dejó la anterior. Al Gateway lo reinicia su monitor. Al cliente no lo reinicia ningún monitor: se supone que quien lo lanzó lo levanta de nuevo.
+* **Caída del cliente o del Gateway:** la consulta no se retoma. Vuelve a empezar como una consulta nueva y el sistema libera lo que dejó la anterior. Al Gateway lo reinicia su monitor. Al cliente no lo reinicia ningún monitor, porque no es un componente del sistema sino un programa que lanza el usuario.
 * **Caída de un monitor, incluido el líder:** se elige otro líder con Bully (4.4).
 * **Mensajes repetidos:** RabbitMQ reentrega todo lo que no tuvo `ACK` si el proceso cae antes de confirmarlo.
 * **Conexión cortada con RabbitMQ o con el otro extremo de un socket:** el proceso termina y se reinicia (4.3).
@@ -434,6 +424,9 @@ Un monitor reinicia a todos los contenedores del sistema salvo al cliente (4.3).
 | **Q1 Filter, Q2 Filter y Tokenizer** | Nada, no tienen estado | El mensaje que estaba en proceso vuelve a la cola y lo reprocesa otra réplica. Los duplicados se descartan (4.5, 4.7) |
 | **Etapas con estado:** Image Fetcher, Q3 Vocabulary Join, Q4 Word Counter, Q4 Top 20 Merger, Q5 Avg Partial, Q5 Avg Aggregator y Q5 Filter | El estado en memoria | Se reconstruye desde el WAL y se completa lo que faltaba emitir (4.6) |
 | **Monitor** | La detección de caídas, si era el líder | Los demás monitores eligen un líder nuevo (4.4) |
+
+![Diagrama de robustez operativa](Diagramas/Robustez/Diagrama-robustez-operativa.png)
+*Figura 15 — Robustez operativa: detección y reinicio, recuperación del procesamiento y liberación de sesiones (fuente en [Diagrama-robustez-operativa.mmd](Diagramas/Robustez/Diagrama-robustez-operativa.mmd)).*
 
 ### 4.3. Detección de caídas y reinicio
 
@@ -580,7 +573,7 @@ Cuando una consulta termina o se abandona, cada etapa tiene que liberar lo que g
 * **Falla que resuelve:** sin liberar, la memoria y el WAL crecerían con cada consulta. Además, un mensaje atrasado o reentregado de un cliente que ya se liberó volvería a crear su estado y su WAL, y quedaría sin dueño para siempre.
 * **Cómo funciona:**
   * **Aviso:** cuando la sesión de un cliente termina, el Gateway publica en el exchange de control un mensaje de texto plano, `COMPLETE <clientID>` si la sesión completó las cinco consultas o `ABORT <clientID>` si se cortó.
-  * **Cola de control por réplica:** cada réplica con estado consume su propia cola, `control_<réplica>` (por ejemplo `control_q4_word_counter_1`), así que cada aviso les llega a todas. Las colas tienen nombre fijo y no son exclusivas: existen aunque la réplica esté caída, y el aviso queda esperando hasta que vuelve. El Gateway las declara al arrancar para todas las réplicas, así existen aunque alguna todavía no haya arrancado.
+  * **Cola de control por réplica:** cada réplica con estado de procesamiento consume su propia cola, `control_<réplica>` (por ejemplo `control_q4_word_counter_1`), así que cada aviso les llega a todas. Las colas tienen nombre fijo y no son exclusivas: existen aunque la réplica esté caída, y el aviso queda esperando hasta que vuelve. El Gateway las declara al arrancar para todas las réplicas, así existen aunque alguna todavía no haya arrancado.
   * **Qué hace la réplica con el aviso**, igual para `ABORT` y `COMPLETE`:
     1. Agrega un tombstone del cliente.
     2. Descarta su estado en memoria. El Image Fetcher, además, cancela las descargas en curso de ese cliente.
