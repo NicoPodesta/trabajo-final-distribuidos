@@ -4,38 +4,55 @@ skinparam shadowing false
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
 
-title Secuencia · Propagación de EOF y Conteo en Downstream (Word Counter)
+title Secuencia · Cierre de Q4 desde Tokenizer
 
-participant "Tokenizer 0\n(Coordinador)" as T0
+participant "Tokenizer 0\n(Réplica)" as T0
 participant "Tokenizer 1\n(Réplica)" as T1
-queue "word_counts_k\n(Cola particionada)" as Q_WC
+queue "word_counts_~<k>\n(Cola con afinidad)" as Q_WC
 participant "Word Counter k\n(Shard k)" as WC
 participant "Top 20 Merger" as M4
+participant "Gateway" as GW
 
-par
-    T0 -> Q_WC : EOF(clientID)
-else
-    T1 -> Q_WC : EOF(clientID)
-end
-
-Q_WC -> WC : EOF de Tokenizer 0
-note over WC #LightYellow
-  Recibido 1 de 2 EOFs esperados.
-  Continúa procesando datos de las demás réplicas.
-  Aún no calcula resultados finales.
+note over T0, T1
+  Las réplicas compiten por abstracts.
+  No hay un Tokenizer coordinador.
 end note
 
-Q_WC -> WC : EOF de Tokenizer 1
+T0 -> Q_WC : batch(clientID, batch_id: 1)\nfnv32a(word) % K = k
+Q_WC -> WC : batch_id 1 (puede ir vacío)
+
+T0 -> Q_WC : EOF(clientID, total_batches: T)
+note right of T0
+  Solo la réplica que consume
+  el EOF lo reenvía a cada shard.
+end note
+Q_WC -> WC : EOF(T)
+
+note over WC #Pink
+  Guarda T, pero no cierra mientras falte
+  algún batch_id dentro de 1..T.
+end note
+
+T1 -> Q_WC : batch(clientID, batch_id: T) [demorado]
+Q_WC -> WC : batch_id T (puede ir vacío)
+
+note over Q_WC, WC #LightYellow
+  Los batches 2..T-1 se omiten en la figura.
+  El watermark deduplica reentregas.
+end note
+
 note over WC #LightGreen
-  Recibidos 2 de 2 EOFs (entrada completa).
-  Calcula el Top 20 parcial de su partición.
+  Con T conocido y 1..T completos,
+  calcula el Top 20 parcial.
 end note
 
-WC -> M4 : Top 20 parcial (top20_merger)
-WC -> M4 : EOF(shard: k)
+WC -> M4 : partial_top20(shard: k, top: Top 20)
 
 note over M4
-  El Merger espera los EOFs de las K particiones para consolidar
-  el Top 20 global y responder al Gateway.
+  Espera un top por cada uno de los K shards
+  y deduplica por shard. No espera EOFs.
 end note
+
+M4 -> GW : results_~<gatewayID>: Top 20 global
+M4 -> GW : results_~<gatewayID>: EOF(Q4)
 @enduml
