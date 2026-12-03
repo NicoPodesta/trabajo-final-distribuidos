@@ -459,9 +459,9 @@ Solo un monitor puede hacer los pings y reiniciar contenedores en un momento dad
 
 ### 4.5. Identidad del batch: deduplicación y cierre
 
-Para reconocer un batch repetido, cada batch necesita una identidad. La asigna el Gateway: recibe todos los batches de un cliente por una sola conexión y en orden, así que es el único punto del sistema que puede numerarlos de forma consecutiva sin coordinarse con nadie. Una réplica de otra etapa solo ve una parte de los batches y puede reiniciarse, así que no podría. Ese número, el `batch_id`, viaja en todos los mensajes y se usa para descartar repetidos y para saber cuándo terminó una consulta.
+Para reconocer un batch repetido, cada batch necesita una identidad. La asigna el Gateway: recibe todos los batches de un cliente por una sola conexión y en orden, así que es el único punto del sistema que puede numerarlos de forma consecutiva sin coordinarse con nadie. Ese número, el `batch_id`, viaja en todos los mensajes y se usa para descartar repetidos y para saber cuándo terminó una consulta.
 
-* **Falla que resuelve:** cualquier etapa puede caer después de publicar su salida y antes de confirmar la entrada (`ACK`). RabbitMQ entonces reentrega esa entrada, otra réplica la reprocesa, y las etapas siguientes reciben el mismo batch dos veces. Sin identidad no pueden distinguir un repetido de un batch nuevo.
+* **Falla que resuelve:** cualquier etapa puede caer después de publicar su salida y antes de confirmar la entrada (`ACK`). RabbitMQ entonces reentrega esa entrada, otra réplica la reprocesa, y las etapas siguientes reciben el mismo batch dos veces. Sin identidad no pueden distinguir un batch repetido de un batch nuevo.
   * Las etapas que acumulan (Q3, Q4 y Q5) contarían dos veces lo mismo. Por ejemplo, el Q4 Word Counter sumaría dos veces las palabras de un batch.
   * El Gateway enviaría resultados repetidos al cliente.
   * El cierre también se afecta: un EOF repetido, o que llega antes que un batch demorado, podría dar por terminada la consulta con datos incompletos.
@@ -487,7 +487,7 @@ Para reconocer un batch repetido, cada batch necesita una identidad. La asigna e
 
 ### 4.6. Estado en disco: WAL y snapshot
 
-Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher) lo pierden si el contenedor cae, y RabbitMQ no les vuelve a entregar lo que ya confirmaron. Por eso cada una guarda en disco lo que recibe, de modo que al reiniciar pueda reconstruir su estado hasta donde estaba. Para eso usan un *write-ahead log* (WAL): antes de modificar su estado, la etapa agrega al final de un archivo el mensaje que recibió. Hay un WAL por cliente. El Gateway usa el mismo formato para registrar las sesiones que tiene abiertas.
+Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher de Q2) lo pierden si el contenedor cae, y RabbitMQ no les vuelve a entregar lo que ya confirmaron. Por eso cada una guarda en disco lo que recibe, de modo que al reiniciar pueda reconstruir su estado hasta donde estaba. Para eso usan un *write-ahead log* (WAL): antes de modificar su estado, la etapa agrega al final de un archivo el mensaje que recibió. Hay un WAL por cliente. El Gateway usa el mismo formato para registrar las sesiones que tiene abiertas.
 
 * **Falla que resuelve:** una caída borra la memoria. Sin el WAL, el Q4 Word Counter perdería los conteos de todos sus clientes, y el Q3 Vocabulary Join su vocabulario. Con el WAL se reconstruye el estado exacto que tenía. El `ACK` a RabbitMQ se envía recién cuando el mensaje quedó en disco: lo que se confirmó está guardado, y lo que no, RabbitMQ lo reentrega.
 * **Cómo funciona:**
@@ -540,9 +540,11 @@ Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher) lo pierden si el 
 * **Implementación:** `common/wal` (log y snapshot), `common/walstage` (el orden de operaciones compartido) y `common/tombstone`. Q3, Q5 Filter e Image Fetcher usan `common/wal` directamente, con sus propios tipos de registro.
 
 ![Diagrama de secuencia de procesamiento con WAL](Diagramas/secuencia/secuencia%20wal-procesamiento.png)
+
 *Figura 16 — Orden de operaciones al procesar un mensaje con WAL, confirms y ACK (fuente en [secuencia wal-procesamiento.puml](Diagramas/secuencia/secuencia%20wal-procesamiento.puml)).*
 
 ![Diagrama de secuencia de recuperación con WAL](Diagramas/secuencia/secuencia%20wal-recuperacion.png)
+
 *Figura 17 — Recuperación al reiniciar una etapa con estado desde snapshot y WAL (fuente en [secuencia wal-recuperacion.puml](Diagramas/secuencia/secuencia%20wal-recuperacion.puml)).*
 
 ### 4.7. Publicación confiable: *confirms* y `ACK` al final
@@ -578,10 +580,9 @@ Cuando una consulta termina o se abandona, cada etapa tiene que liberar lo que g
 
     Si algún paso falla, la réplica se marca con error y se reinicia (4.3). Como no hubo `ACK`, RabbitMQ reentrega el aviso, y repetir los pasos no tiene efecto adicional.
   * **Tombstone:** una marca persistente que dice "este cliente ya terminó". Antes de procesar un mensaje, cada etapa busca el `clientID` entre sus tombstones: si está, lo descarta sin crear estado. Una etapa que cierra una consulta por sí misma, al emitir su resultado, también escribe el tombstone.
-  * **TTL:** el `clientID` es único por sesión (`<gatewayID>_<uuid>`) y no se reutiliza, así que el tombstone solo tiene que cubrir el tiempo durante el cual todavía puede llegar un mensaje atrasado o reentregado de esa sesión. Cada tombstone guarda el momento en que se creó, y pasado el TTL se considera inexistente.
-  * **Borrado:** cada vez que agrega un tombstone, la etapa descarta los vencidos y, si había alguno, reescribe el archivo con los vigentes. También lo hace al arrancar. El archivo solo crece cuando termina un cliente, así que su tamaño queda acotado a los clientes de la última hora. La versión nueva se escribe aparte y reemplaza a la anterior de una sola vez, de modo que una caída en el medio deja la anterior intacta.
+  * **TTL:** Cada tombstone guarda el momento en que se creó, y pasado el TTL se considera inexistente (TTL de 1 hora).
+  * **Borrado:** cada vez que agrega un tombstone, la etapa descarta los vencidos y, si había alguno, reescribe el archivo con los vigentes. También lo hace al arrancar. El archivo solo crece cuando termina un cliente, así que su tamaño queda acotado a los clientes de la última hora.
   * Si el Gateway cae antes de avisar, al reiniciar publica `ABORT` de las sesiones que dejó abiertas (4.9).
-* **Configuración:** `TOMBSTONE_TTL` (1 h), en cada etapa.
 * **Límites:**
   * El TTL supone que pasada una hora ya no queda en RabbitMQ ningún mensaje de ese cliente. Si llegara uno, recrearía su estado y no habría quien lo libere.
 * **Implementación:**
@@ -666,22 +667,17 @@ La diferencia tiene dos orígenes:
 
 ## 6. Conclusiones
 
-El sistema tolera la caída de cualquier contenedor propio: los resultados que recibe cada cliente son los mismos que sin fallas, y le llegan exactamente una vez. No lo logra un mecanismo solo, sino cuatro que se apoyan entre sí. El Gateway numera los batches, así cada etapa puede descartar repetidos. Cada etapa con estado guarda en disco lo que recibe, para reconstruirse al reiniciar. Cada etapa publica con confirmación antes de hacer `ACK`, y así no se pierde nada entre la cola de entrada y la de salida. Y cuando una consulta termina o se abandona, se libera lo que dejó.
+El sistema tolera la caída de cualquier contenedor propio: los resultados que recibe cada cliente son los mismos sin importar que algún nodo falle, y le llegan exactamente una vez. No lo logra un mecanismo solo, sino cuatro que se apoyan entre sí. El Gateway numera los batches, así cada etapa puede descartar repetidos. Cada etapa con estado guarda en disco lo que recibe, para reconstruirse al reiniciar. Cada etapa publica con confirmación antes de hacer `ACK`, y así no se pierde nada entre la cola de entrada y la de salida. Y cuando una consulta termina o se abandona.
 
 **Decisiones y trade-offs**
 
 Varias decisiones fueron un compromiso entre simplicidad y completitud. Cuando la opción simple alcanzaba, la elegimos, y solo sumamos complejidad donde el problema lo exigía:
 
 * **Numerar los batches en el Gateway.** Es el único componente que ve todo lo que manda un cliente, así que puede numerar de corrido. Con eso alcanzó una marca de agua en vez de guardar cada ID visto, y la barrera de EOF entre réplicas dejó de hacer falta. Es la decisión que más simplificó el sistema, a cambio de que cada etapa tenga que producir la misma salida para la misma entrada.
-* **Rehacer la consulta entera cuando algo corta la sesión.** Retomarla a mitad de camino hubiera ahorrado trabajo, pero obligaba a saber qué batches ya se procesaron en cada etapa. Preferimos repetir la consulta y liberar lo que quedó, a cambio de que un corte tarde en recuperarse.
+* **Rehacer la consulta entera cuando algo corta la sesión.** Preferimos repetir la consulta y liberar lo que quedó, a cambio de que un corte tarde en recuperarse.
 * **Bully para el líder de los monitores, y no un anillo.** Con tres nodos el anillo no aporta nada y hay que rearmarlo cada vez que uno cae. Bully es simple y tolera la caída de dos de tres.
 * **Un registro del WAL por cada batch.** Cada batch se guarda, se deduplica y se confirma por separado, así que después de una caída se sabe con exactitud cuáles ya estaban. Agrupar varios en un registro reduciría las escrituras a disco, pero no permitiría saber cuáles del grupo se tenían. El costo es una escritura por batch, y que una caída entre guardar y confirmar reprocese ese batch. Como los repetidos se descartan, no afecta el resultado.
 * **Snapshot solo donde hacía falta.** El WAL solo habría bastado por simplicidad, pero en Q3, Q4 y Q5 el log crece con el dataset y recuperar sería releerlo entero.
 * **Healthcheck por consulta del monitor.** Los contenedores son pasivos y cada uno decide cuándo dejar de responder ante un error. A cambio, el monitor solo detecta procesos que cayeron o se marcaron con error, no los que quedaron colgados sin fallar.
 * **RabbitMQ sin persistencia.** El enunciado supone que no cae, así que la persistencia no aporta tolerancia dentro del alcance. Evitarla nos ahorra la escritura a disco de cada mensaje.
-* **Q3 Vocabulary Join y Q4 Top 20 Merger como cuellos de botella.** Mientras uno está caído, esa parte de la consulta espera. Lo aceptamos porque su trabajo por cliente es menor que el de las etapas que procesan el volumen de artículos, y porque la detección y el reinicio llevan del orden de segundos (4.3), poco frente a la duración de una consulta. Replicarlos habría exigido coordinar a las réplicas entre sí, una complejidad que no se justificaba.
-
-**Qué quedó por mejorar**
-
-* **Que el cliente retome la consulta.** Hoy un corte la repite entera. Retomarla exigiría que el cliente y las etapas acuerden desde qué batch seguir.
-* **Replicar los cuellos de botella.** Si el Merger o un Join llegaran a limitar el tiempo total, habría que replicarlos o repartirlos, y eso reabre el problema de coordinar entre réplicas que la numeración de batches evitó.
+* **Q2 como cuello de botella.** Optamos por realizar una descarga más lenta para lograr una tasa de descarga exitosa mayor, debido a que esto se encuentra limitado por la comunicación con Wikimedia, especificamente con la cantidad de requests para realizar la descargas de las imagenes ya que esto genera muchas respuestas 429 y dejaría muchos elementos que si cumplen el filtro sin imagen.
