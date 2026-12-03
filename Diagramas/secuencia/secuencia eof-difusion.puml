@@ -4,58 +4,45 @@ skinparam shadowing false
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
 
-title Secuencia · Protocolo de Barrera Distribuida de EOF (EOFCoordinator)
+title Secuencia · Cierre por batch_id y marca de agua
 
-queue "Cola Compartida" as Q_IN
-participant "Worker 0\n(Coordinador)" as W0
-queue "Exchange de Control" as CTRL
-participant "Worker 1\n(Réplica)" as W1
+queue "Cola de Entrada" as Q_IN
+participant "Etapa con Estado" as STAGE
+database "Estado Local\n+ Marca de Agua" as STATE
 queue "Cola Downstream" as Q_OUT
 
-Q_IN -> W0 : EOF(clientID, totalBatches: 150)
-note over W0 #LightYellow
-  Worker 0 asume el rol de Coordinador para este cliente.
-  Worker 1 todavía tiene 1 batch sin procesar.
+Q_IN -> STAGE : batch(clientID, batch_id: 1)
+STAGE -> STATE : ¿batch_id 1 ya fue visto?
+STATE --> STAGE : no
+STAGE -> STATE : aplicar batch 1 y avanzar marca
+
+note over Q_IN, STATE #LightYellow
+  Se omiten los batches 2..T-1 para abreviar.
 end note
 
-W0 -> CTRL : msgAskCounts(total: 150)
-CTRL -> W0 : msgAskCounts
-CTRL -> W1 : msgAskCounts
+Q_IN -> STAGE : EOF(clientID, total_batches: T)
+STAGE -> STATE : guardar T y comprobar cierre
+STATE --> STAGE : aún no están completos 1..T
 
-W0 -> CTRL : msgReportCount(replica: 0, count: 80)
-W1 -> CTRL : msgReportCount(replica: 1, count: 69)
-
-CTRL -> W0 : msgReportCount(replica: 0, count: 80)
-CTRL -> W0 : msgReportCount(replica: 1, count: 69)
-
-note over W0 #Pink
-  El Coordinador suma los batches reportados:
-  80 + 69 = 149 batches (de 150 esperados).
-  Aún falta 1 batch pendiente en el Worker 1.
+note over STAGE #Pink
+  EOF(T) fija el total esperado;
+  por sí solo no cierra la consulta.
 end note
 
-W1 -> Q_OUT : batch de datos
-W1 -> CTRL : msgReportCount(replica: 1, count: 70)
-CTRL -> W0 : msgReportCount(replica: 1, count: 70)
+Q_IN -> STAGE : batch(clientID, batch_id: T)
+STAGE -> STATE : aplicar batch T y avanzar marca
+STATE --> STAGE : completos los batch_id 1..T
 
-note over W0 #LightGreen
-  Suma actualizada: 80 + 70 = 150 batches.
-  Todas las réplicas reportaron y la suma coincide con el total.
-  Garantía de que no quedan datos pendientes.
+note over STAGE, STATE #LightGreen
+  El watermark 1..T está completo:
+  ahora la consulta puede cerrar.
 end note
 
-W0 -> CTRL : msgCountedEOF(coord: 0, total: 150)
-CTRL -> W0 : msgCountedEOF
-CTRL -> W1 : msgCountedEOF
+STAGE -> Q_OUT : resultado final / cierre de etapa
 
-par
-    W0 -> Q_OUT : EOF(clientID)
-else
-    W1 -> Q_OUT : EOF(clientID)
-end
-
-note over CTRL
-  Al recibir la confirmación de cierre, se libera 
-  la memoria y el estado local del cliente.
+note right of STATE
+  Cada batch_id se deduplica
+  antes de aplicar su efecto.
 end note
+
 @enduml
