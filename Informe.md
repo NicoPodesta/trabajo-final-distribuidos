@@ -13,7 +13,7 @@ Este informe describe la arquitectura del sistema distribuido que desarrollamos 
 * **Q2 (Biografías con imagen):** nombre, URL e imagen descargada desde Wikimedia para los artículos hasta 2020 que incluyan una sección *biography* o *biographie*.
 * **Q3 (Vocabulario compartido):** palabras distintas que aparecen tanto en abstracts en inglés como en francés.
 * **Q4 (Top 20 de palabras):** las 20 palabras más frecuentes en los abstracts (en minúsculas, sin stopwords ni tokens puramente numéricos, contando cada término una única vez por abstract).
-* **Q5 (Artículos recientes extensos):** URL y cantidad de palabras del abstract de los artículos desde 2021 que superan el promedio histórico (hasta 2020), calculado con el mismo criterio de conteo que Q4.
+* **Q5 (Artículos recientes extensos):** URL y cantidad de palabras del abstract de los artículos desde 2021 que superan el promedio histórico (hasta 2020), aplicando el mismo filtrado de palabras que Q4 (contando repeticiones por abstract).
 
 ---
 
@@ -130,7 +130,7 @@ Hay un protocolo externo, entre el usuario y el Gateway, y varios internos, entr
 TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. Un `string` o una secuencia de bytes va como su largo (`uint32`) seguido de los bytes. Cada mensaje empieza con su tipo (`uint32`). `safeio` garantiza que cada lectura o escritura se complete entera aunque el socket entregue o acepte datos parciales.
 
 | Mensaje | Tipo | Contenido |
-|---|---|---|
+| --- | --- | --- |
 | `ArticleBatch` | 1 | La cantidad de artículos y, de cada uno: `language`, `name`, `url`, `date_modified`, `image`, `sections` (cantidad y lista) y `abstract` |
 | `Ack` | 2 | Solo el tipo |
 | `EndOfRecords` | 3 | Solo el tipo |
@@ -147,7 +147,7 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 *Entre etapas (RabbitMQ, JSON).* Todos los mensajes comparten un encabezado con `type` (1 datos, 2 EOF, 3 fragmento de imagen, 4 manifiesto) y `client_id`. El JSON permite leer los mensajes directamente en la cola, y los registros del WAL, que guardan el mensaje tal como llegó. El costo es que ocupa más y cuesta más de serializar que el binario.
 
 | Mensaje | Dónde viaja | Contenido |
-|---|---|---|
+| --- | --- | --- |
 | Datos | Colas de entrada de cada etapa | `batch_id` y `records` |
 | EOF | Las mismas colas | `total_batches`, el total `T` de batches del cliente |
 | Resultado | `results_<gatewayID>` | `query_id` (1 a 5), `batch_id`, `records`, y `filter_id` o `join_id` cuando cierra cada réplica |
@@ -276,14 +276,14 @@ Q2 se divide en dos etapas para no consultar Internet por artículos que no cump
 **Ejemplo.** Un batch con dos artículos:
 
 | Artículo | Idioma | Año | Abstract |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | A | `en` | 2019 | `The cat sat on the mat. The cat 2019` |
 | B | `fr` | 2022 | `Le chat dort sur le tapis` |
 
 Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en `chat dort tapis` (3). El batch produce:
 
 | Salida | Contenido |
-|---|---|
+| --- | --- |
 | `vocabulary` | `(cat,en)`, `(sat,en)`, `(mat,en)`, `(chat,fr)`, `(dort,fr)`, `(tapis,fr)` |
 | `word_counts` | `cat 1`, `sat 1`, `mat 1`, `chat 1`, `dort 1`, `tapis 1`. `cat` vale 1 aunque aparezca dos veces: cuenta abstracts, no apariciones |
 | `historical_counts` | `[4]` (artículo A, hasta 2020) |
@@ -409,7 +409,7 @@ Un contenedor puede caer en cualquier punto de su ejecución, sin apagado ordena
 Un monitor reinicia a todos los contenedores del sistema salvo al cliente (4.3). Esta tabla resume qué se pierde con cada caída y qué mecanismo lo resuelve. Cada mecanismo se explica en las secciones siguientes.
 
 | Componente | Qué se pierde | Cómo se recupera |
-|---|---|---|
+| --- | --- | --- |
 | **Cliente** | La consulta en curso | La rehace desde cero con una sesión nueva. El sistema libera lo que esa consulta había ocupado (4.9) |
 | **Load Balancer** | Nada, no tiene estado | El cliente prueba con otro Load Balancer (4.9) |
 | **Gateway** | Las conexiones de sus clientes y sus sesiones | Las sesiones abiertas quedan registradas en un WAL. Al reiniciar se liberan, y los clientes rehacen la consulta (4.8, 4.9) |
@@ -526,7 +526,7 @@ Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher) lo pierden si el 
 * **Qué guarda cada etapa:**
 
 | Etapa | Qué registra el WAL | Al recuperar |
-|---|---|---|
+| --- | --- | --- |
 | Q4 Word Counter | Cada batch recibido tal cual. Snapshot: conteos, marca de agua y total | Carga el snapshot y reaplica los registros posteriores |
 | Q4 Top 20 Merger | El top de cada shard | Reaplica y publica el top global si ya tenía los `K` |
 | Q5 Avg Partial | Cada batch recibido tal cual. Snapshot: suma, cantidad, marca de agua y total | Igual que el Q4 Word Counter |
@@ -544,7 +544,11 @@ Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher) lo pierden si el 
   * *Un log único por componente:* borrar un cliente obligaría a compactarlo.
 * **Implementación:** `common/wal` (log y snapshot), `common/walstage` (el orden de operaciones compartido) y `common/tombstone`. Q3, Q5 Filter e Image Fetcher usan `common/wal` directamente, con sus propios tipos de registro.
 
-<!-- TODO figura: secuencia del orden de operaciones al recibir un mensaje con WAL (decodificar, tombstone, duplicado, WAL, aplicar, publicar con confirms, EMITIDO, tombstone, ACK) y de la recuperación. -->
+![Diagrama de secuencia de procesamiento con WAL](Diagramas/secuencia/secuencia%20wal-procesamiento.png)
+*Figura 16 — Orden de operaciones al procesar un mensaje con WAL, confirms y ACK (fuente en [secuencia wal-procesamiento.puml](Diagramas/secuencia/secuencia%20wal-procesamiento.puml)).*
+
+![Diagrama de secuencia de recuperación con WAL](Diagramas/secuencia/secuencia%20wal-recuperacion.png)
+*Figura 17 — Recuperación al reiniciar una etapa con estado desde snapshot y WAL (fuente en [secuencia wal-recuperacion.puml](Diagramas/secuencia/secuencia%20wal-recuperacion.puml)).*
 
 ### 4.7. Publicación confiable: *confirms* y `ACK` al final
 
@@ -608,7 +612,6 @@ Si el cliente o el Gateway al que estaba conectado caen, la consulta no se retom
   * **Gateway:** el registro de sesiones vive en `sessions.log`, con el formato del WAL (4.6). Al arrancar, `abortLeftOpenSessions` lo recorre y publica el `ABORT` de cada sesión abierta. Al cerrar una sesión, `publishControl` publica el aviso.
   * **Cliente:** el reintento está en el bucle de `client/client.go`. En `client/writer.go`, cada intento escribe en un directorio `.tmp-attempt-*` que `Commit` mueve a su lugar y `Discard` borra. Al arrancar, `CleanupStaleAttempts` elimina los que haya dejado una ejecución anterior.
 
-
 ### 4.10. Apagado ordenado
 
 Todos los procesos del sistema capturan `SIGTERM` y `SIGINT`. Al recibirlas no terminan en seco: dejan de tomar trabajo nuevo, terminan lo que tienen en curso y cierran sus recursos, de modo que el estado en disco y en RabbitMQ queda consistente y el proceso puede volver a arrancar normalmente.
@@ -623,7 +626,6 @@ Todos los procesos del sistema capturan `SIGTERM` y `SIGINT`. Al recibirlas no t
   En el cliente, el intento en curso se cancela y se descarta su directorio temporal (4.9).
 * **Límites:** `SIGKILL` no se puede capturar, así que el apagado ordenado no reemplaza a la recuperación con WAL.
 * **Implementación:** `common/shutdown` cancela el contexto al recibir la señal, y cada componente lo usa para cerrarse. Algunos (Gateway, Load Balancer, Q3 e Image Fetcher) capturan la señal directamente con la librería estándar, con el mismo efecto.
-
 
 ---
 
