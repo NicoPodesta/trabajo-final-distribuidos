@@ -19,7 +19,7 @@ flowchart LR
     WALM["WAL de tops por shard<br/>replay · sin snapshot"]
     C(("Client<br/>destinatario"))
     TQ@{ shape: h-cyl, label: "abstracts<br/>url, language,<br/>date_modified, abstract<br/>1 cola · N consumidores" }
-    WQ@{ shape: h-cyl, label: "word_counts_&lt;k&gt;<br/>batch_id, word, count<br/>incluso vacío · EOF(T)" }
+    WQ@{ shape: h-cyl, label: "word_counts_&lt;k&gt;<br/>batch_id, word, count<br/>K colas · fnv32a(word) % K<br/>incluso vacío · EOF(T)" }
     TOPQ@{ shape: h-cyl, label: "partial_top20<br/>shard + [(word, count)]<br/>1 mensaje por partición" }
     RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>Q4: [(word, count)]<br/>top global + 1 EOF" }
     P -->|"Batches 1..T<br/>+ EOF(T)"| TQ

@@ -99,9 +99,10 @@
 <text x="253.5" y="197.44" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">1 cola · N consumidores</text>
 <path d="M 514.5,160.5 H 635.5 C 643.5,160.5 643.5,207.5 635.5,207.5 H 514.5 Z" stroke="#8582b4" fill="#f0f1f9" stroke-width="0.8"/>
 <ellipse cx="514.5" cy="184.0" rx="6" ry="23.5" fill="#f0f1f9" stroke="#8582b4" stroke-width=".8"/>
-<text x="574.5" y="175.04" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="700" fill="#2d475d">word_counts_&lt;k&gt;</text>
-<text x="574.5" y="184.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">batch_id, word, count</text>
-<text x="574.5" y="192.96" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">incluso vacío · EOF(T)</text>
+<text x="574.5" y="170.56" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="700" fill="#2d475d">word_counts_&lt;k&gt;</text>
+<text x="574.5" y="179.52" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">batch_id, word, count</text>
+<text x="574.5" y="188.48" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">K colas · fnv32a(word) % K</text>
+<text x="574.5" y="197.44" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">incluso vacío · EOF(T)</text>
 <path d="M 893.5,190.5 H 1014.5 C 1022.5,190.5 1022.5,237.5 1014.5,237.5 H 893.5 Z" stroke="#8582b4" fill="#f0f1f9" stroke-width="0.8"/>
 <ellipse cx="893.5" cy="214.0" rx="6" ry="23.5" fill="#f0f1f9" stroke="#8582b4" stroke-width=".8"/>
 <text x="953.5" y="205.04" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="700" fill="#2d475d">partial_top20</text>
