@@ -1,0 +1,340 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1540" height="930" viewBox="0 0 1540 930" role="img" aria-labelledby="diagram-title diagram-desc">
+<title id="diagram-title">Robustez operativa · detección y recuperación</title>
+<desc id="diagram-desc">Tres recorridos de izquierda a derecha: elección del monitor líder y reinicio de servicios, recuperación de workers mediante RabbitMQ y WAL, y cierre de sesiones mediante COMPLETE, ABORT y tombstones.</desc>
+<defs>
+  <marker id="arrow-end" viewBox="0 0 5 4" refX="5" refY="2" markerWidth="5" markerHeight="4" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M 0,0 L 5,2 L 0,4 Z" fill="#526d86" stroke="#526d86" stroke-width=".35"/>
+  </marker>
+  <marker id="arrow-start" viewBox="0 0 5 4" refX="0" refY="2" markerWidth="5" markerHeight="4" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M 5,0 L 0,2 L 5,4 Z" fill="#526d86" stroke="#526d86" stroke-width=".35"/>
+  </marker>
+  <style>
+    .text { font-family: "Liberation Sans", Arial, sans-serif; fill: #2d475d; text-anchor: middle; dominant-baseline: central; }
+    .title { font-family: "Liberation Sans", Arial, sans-serif; fill: #2d475d; font-size: 14px; font-weight: 700; text-anchor: start; dominant-baseline: central; }
+    .legend { font-family: "Liberation Sans", Arial, sans-serif; fill: #627e99; font-size: 8px; font-weight: 400; text-anchor: start; dominant-baseline: central; }
+    .group-title { font-family: "Liberation Sans", Arial, sans-serif; fill: #627e99; font-size: 8px; font-weight: 700; text-anchor: start; dominant-baseline: central; }
+    .node-main { font-size: 7.5px; font-weight: 700; }
+    .node-sub { font-size: 7.5px; font-weight: 400; }
+    .node-small-main { font-size: 6.4px; font-weight: 700; }
+    .node-small { font-size: 6.4px; font-weight: 400; }
+    .edge { fill: none; stroke: #526d86; stroke-width: .75; stroke-linejoin: round; stroke-linecap: square; marker-end: url(#arrow-end); }
+    .edge-both { fill: none; stroke: #526d86; stroke-width: .75; stroke-linejoin: round; stroke-linecap: square; marker-start: url(#arrow-start); marker-end: url(#arrow-end); }
+    .edge-label { font-family: "Liberation Sans", Arial, sans-serif; fill: #2d475d; font-size: 7px; font-weight: 400; text-anchor: middle; dominant-baseline: central; }
+    .control { fill: #edf7f3; stroke: #438d78; stroke-width: .8; }
+    .boundary { fill: #eaf3fd; stroke: #368be6; stroke-width: .8; }
+    .entity { fill: #fff5db; stroke: #cc980c; stroke-width: .8; }
+    .queue { fill: #f0f1f9; stroke: #8582b4; stroke-width: .8; }
+    .file { fill: #fff7e9; stroke: #b88837; stroke-width: .8; }
+  </style>
+</defs>
+
+<rect width="100%" height="100%" fill="white"/>
+<text class="title" x="36" y="35">Robustez operativa · detección y recuperación</text>
+<text class="legend" x="36" y="57">Controles superpuestos = réplicas · Azul = protocolo/frontera · Amarillo = estado · Cilindro = cola · Hoja = archivo</text>
+<text class="legend" x="36" y="73">Las rutas son representativas: se agrupan servicios y colas. Cliente y RabbitMQ no son vigilados por los monitores.</text>
+
+<!-- 1. Monitoreo, elección y reinicio -->
+<g id="monitoring" aria-label="Monitoreo, elección de líder y reinicio">
+  <rect x="36" y="100" width="1468" height="300" rx="8" fill="#f8fbff" stroke="#cad8e6" stroke-width=".8"/>
+  <text class="group-title" x="45" y="112">Detección y reinicio · solamente actúa el monitor líder</text>
+
+  <rect x="60" y="135" width="475" height="235" rx="8" fill="#fafcff" stroke="#cad8e6" stroke-width=".8"/>
+  <text class="group-title" x="69" y="147">Monitores ×M · elección distribuida</text>
+
+  <rect x="555" y="135" width="435" height="235" rx="8" fill="#fafcff" stroke="#cad8e6" stroke-width=".8"/>
+  <text class="group-title" x="564" y="147">Acciones exclusivas del líder</text>
+
+  <rect x="1010" y="135" width="465" height="235" rx="8" fill="#fafcff" stroke="#cad8e6" stroke-width=".8"/>
+  <text class="group-title" x="1019" y="147">Servicios vigilados · grupos representativos</text>
+  <text class="legend" x="1019" y="159">Incluye monitores seguidores · excluye Cliente y RabbitMQ</text>
+
+  <!-- Aristas detrás de los nodos -->
+  <path class="edge-both" d="M 168,250 H 262"/>
+  <path class="edge-both" d="M 338,250 H 427"/>
+  <path class="edge" d="M 503,250 H 530 V 210 H 622"/>
+  <path class="edge" d="M 503,250 H 530 V 315 H 622"/>
+  <path class="edge" d="M 698,210 H 1010"/>
+  <path class="edge" d="M 698,315 H 812"/>
+  <path class="edge" d="M 888,315 H 1010"/>
+
+  <!-- Etiquetas de aristas -->
+  <rect x="192" y="217" width="47" height="12" fill="#fafcff"/>
+  <text class="edge-label" x="215.5" y="223">ELECTION · OK</text>
+  <rect x="348" y="211" width="70" height="22" fill="#fafcff"/>
+  <text class="edge-label" x="383" y="217">COORDINATOR</text>
+  <text class="edge-label" x="383" y="227">HEARTBEAT</text>
+  <rect x="526" y="184" width="59" height="22" fill="#fafcff"/>
+  <text class="edge-label" x="555.5" y="190">cada 1 s</text>
+  <text class="edge-label" x="555.5" y="200">nonce único</text>
+  <rect x="517" y="283" width="78" height="22" fill="#fafcff"/>
+  <text class="edge-label" x="556" y="289">5 pings perdidos</text>
+  <text class="edge-label" x="556" y="299">→ reiniciar</text>
+  <rect x="817" y="194" width="70" height="12" fill="#fafcff"/>
+  <text class="edge-label" x="852" y="200">PING / PONG UDP</text>
+  <rect x="716" y="296" width="78" height="12" fill="#fafcff"/>
+  <text class="edge-label" x="755" y="302">socket montado</text>
+  <rect x="919" y="299" width="77" height="12" fill="#fafcff"/>
+  <text class="edge-label" x="957.5" y="305">reinicia contenedor</text>
+
+  <!-- Monitores ×M: controles superpuestos -->
+  <g aria-label="Monitores por réplica">
+    <ellipse class="control" cx="139" cy="241" rx="38" ry="38"/>
+    <ellipse class="control" cx="134.5" cy="245.5" rx="38" ry="38"/>
+    <ellipse class="control" cx="130" cy="250" rx="38" ry="38"/>
+    <path d="M 143,197 l -7,6 l 7,6 M 138.5,201.5 l -7,6 l 7,6 M 134,206 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="130" y="240">Monitores ×M</text>
+    <text class="text node-small" x="130" y="250">M contenedores</text>
+    <text class="text node-small" x="130" y="259">1 proceso / réplica</text>
+  </g>
+
+  <!-- Boundary Bully TCP -->
+  <g aria-label="Protocolo Bully por TCP">
+    <ellipse class="boundary" cx="300" cy="250" rx="38" ry="38"/>
+    <path d="M 254,240 V 260 M 254,250 H 262" stroke="#368be6" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="300" y="245">TCP :9091</text>
+    <text class="text node-sub" x="300" y="255">Bully</text>
+  </g>
+
+  <!-- Líder actual -->
+  <g aria-label="Monitor líder actual">
+    <ellipse class="control" cx="465" cy="250" rx="38" ry="38"/>
+    <path d="M 469,206 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="465" y="245">Líder actual</text>
+    <text class="text node-sub" x="465" y="255">mayor ID vivo</text>
+  </g>
+
+  <!-- Healthcheck UDP -->
+  <g aria-label="Healthcheck UDP">
+    <ellipse class="boundary" cx="660" cy="210" rx="38" ry="38"/>
+    <path d="M 614,200 V 220 M 614,210 H 622" stroke="#368be6" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="660" y="200">Healthcheck</text>
+    <text class="text node-sub" x="660" y="210">UDP</text>
+    <text class="text node-sub" x="660" y="220">PING / PONG</text>
+  </g>
+
+  <!-- Docker socket y Engine -->
+  <g aria-label="Socket de Docker">
+    <ellipse class="boundary" cx="660" cy="315" rx="38" ry="38"/>
+    <path d="M 614,305 V 325 M 614,315 H 622" stroke="#368be6" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="660" y="305">Socket</text>
+    <text class="text node-sub" x="660" y="315">/var/run/</text>
+    <text class="text node-sub" x="660" y="325">docker.sock</text>
+  </g>
+  <g aria-label="Docker Engine">
+    <ellipse class="control" cx="850" cy="315" rx="38" ry="38"/>
+    <path d="M 854,271 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="850" y="310">Docker Engine</text>
+    <text class="text node-sub" x="850" y="320">restart</text>
+  </g>
+
+  <!-- Servicios vigilados -->
+  <g aria-label="Load Balancers replicados">
+    <ellipse class="control" cx="1099" cy="201" rx="38" ry="38"/>
+    <ellipse class="control" cx="1094.5" cy="205.5" rx="38" ry="38"/>
+    <ellipse class="control" cx="1090" cy="210" rx="38" ry="38"/>
+    <path d="M 1103,157 l -7,6 l 7,6 M 1098.5,161.5 l -7,6 l 7,6 M 1094,166 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="1090" y="205">Load Balancer</text>
+    <text class="text node-sub" x="1090" y="215">×L</text>
+  </g>
+  <g aria-label="Gateways replicados">
+    <ellipse class="control" cx="1244" cy="201" rx="38" ry="38"/>
+    <ellipse class="control" cx="1239.5" cy="205.5" rx="38" ry="38"/>
+    <ellipse class="control" cx="1235" cy="210" rx="38" ry="38"/>
+    <path d="M 1248,157 l -7,6 l 7,6 M 1243.5,161.5 l -7,6 l 7,6 M 1239,166 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="1235" y="205">Gateway</text>
+    <text class="text node-sub" x="1235" y="215">×G</text>
+  </g>
+  <g aria-label="Workers representativos replicados">
+    <ellipse class="control" cx="1389" cy="201" rx="38" ry="38"/>
+    <ellipse class="control" cx="1384.5" cy="205.5" rx="38" ry="38"/>
+    <ellipse class="control" cx="1380" cy="210" rx="38" ry="38"/>
+    <path d="M 1393,157 l -7,6 l 7,6 M 1388.5,161.5 l -7,6 l 7,6 M 1384,166 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="1380" y="205">Workers</text>
+    <text class="text node-sub" x="1380" y="215">×N / ×K</text>
+  </g>
+  <g aria-label="Monitores seguidores">
+    <ellipse class="control" cx="1244" cy="306" rx="38" ry="38"/>
+    <ellipse class="control" cx="1239.5" cy="310.5" rx="38" ry="38"/>
+    <ellipse class="control" cx="1235" cy="315" rx="38" ry="38"/>
+    <path d="M 1248,262 l -7,6 l 7,6 M 1243.5,266.5 l -7,6 l 7,6 M 1239,271 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="1235" y="310">Monitores</text>
+    <text class="text node-sub" x="1235" y="320">seguidores</text>
+  </g>
+</g>
+
+<!-- 2. Recuperación del procesamiento -->
+<g id="processing-recovery" aria-label="Recuperación del procesamiento">
+  <rect x="36" y="420" width="1468" height="215" rx="8" fill="#f8fbff" stroke="#cad8e6" stroke-width=".8"/>
+  <text class="group-title" x="45" y="432">Recuperación del procesamiento · reentrega más estado persistente</text>
+
+  <!-- Aristas -->
+  <path class="edge" d="M 270,525 H 432"/>
+  <path class="edge" d="M 508,525 H 690"/>
+  <path class="edge" d="M 900,525 H 1082"/>
+
+  <rect x="316" y="501" width="112" height="22" fill="#f8fbff"/>
+  <text class="edge-label" x="372" y="507">mensaje sin ACK</text>
+  <text class="edge-label" x="372" y="517">→ reentrega</text>
+  <rect x="555" y="509" width="86" height="12" fill="#f8fbff"/>
+  <text class="edge-label" x="598" y="515">registra progreso</text>
+  <rect x="944" y="501" width="95" height="22" fill="#f8fbff"/>
+  <text class="edge-label" x="991.5" y="507">al reiniciar</text>
+  <text class="edge-label" x="991.5" y="517">snapshot + replay</text>
+
+  <!-- RabbitMQ como cola cilíndrica -->
+  <g aria-label="RabbitMQ y mensajes pendientes">
+    <path d="M 76,497 H 260 C 270,497 270,553 260,553 H 76 Z" class="queue"/>
+    <ellipse cx="76" cy="525" rx="7" ry="28" class="queue"/>
+    <text class="text node-small-main" x="168" y="516">RabbitMQ</text>
+    <text class="text node-small" x="168" y="525">mensajes pendientes</text>
+    <text class="text node-small" x="168" y="534">redelivery</text>
+  </g>
+
+  <!-- Worker con estado -->
+  <g aria-label="Worker con estado replicado">
+    <ellipse class="control" cx="479" cy="516" rx="38" ry="38"/>
+    <ellipse class="control" cx="474.5" cy="520.5" rx="38" ry="38"/>
+    <ellipse class="control" cx="470" cy="525" rx="38" ry="38"/>
+    <path d="M 483,472 l -7,6 l 7,6 M 478.5,476.5 l -7,6 l 7,6 M 474,481 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="470" y="520">Worker con estado</text>
+    <text class="text node-sub" x="470" y="530">×N / ×K</text>
+  </g>
+
+  <!-- Archivo WAL y snapshot cuando aplica -->
+  <g aria-label="WAL y snapshot persistentes">
+    <path d="M 690,490 H 886 L 900,504 V 560 H 690 Z" class="file"/>
+    <path d="M 886,490 V 504 H 900" stroke="#b88837" fill="none" stroke-width=".8"/>
+    <text class="text node-small-main" x="795" y="511">WAL</text>
+    <text class="text node-small" x="795" y="520">+ snapshot cuando aplica</text>
+    <text class="text node-small" x="795" y="529">volumen persistente</text>
+    <text class="text node-small" x="795" y="538">fsync + compactación</text>
+  </g>
+
+  <!-- Estado reconstruido -->
+  <g aria-label="Estado reconstruido">
+    <ellipse class="entity" cx="1120" cy="525" rx="38" ry="38"/>
+    <path d="M 1082,567 H 1158" stroke="#cc980c" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="1120" y="515">Estado</text>
+    <text class="text node-sub" x="1120" y="525">reconstruido</text>
+    <text class="text node-sub" x="1120" y="535">continúa</text>
+  </g>
+
+  <text class="legend" x="1186" y="507">El ACK se envía después de persistir</text>
+  <text class="legend" x="1186" y="519">y confirmar las publicaciones de salida.</text>
+  <text class="legend" x="1186" y="541">Si el worker cae antes, RabbitMQ vuelve</text>
+  <text class="legend" x="1186" y="553">a entregar el mismo mensaje.</text>
+  <text class="legend" x="45" y="616">Sin estado: otra réplica reprocesa. Con estado: WAL (+ snapshot cuando aplica) reconstruye; identidades estables vuelven inocua la reentrega.</text>
+</g>
+
+<!-- 3. Cierre y abandono de sesión -->
+<g id="session-cleanup" aria-label="Cierre y abandono de sesiones">
+  <rect x="36" y="655" width="1468" height="235" rx="8" fill="#f8fbff" stroke="#cad8e6" stroke-width=".8"/>
+  <text class="group-title" x="45" y="667">Cierre y abandono de sesiones · limpieza propagada</text>
+
+  <!-- Aristas principales -->
+  <path class="edge" d="M 128,815 H 207"/>
+  <path class="edge" d="M 283,815 H 382"/>
+  <path class="edge" d="M 458,815 H 575"/>
+  <path class="edge" d="M 745,815 H 862"/>
+  <path class="edge" d="M 938,815 H 1040"/>
+  <path class="edge" d="M 1240,815 H 1352"/>
+  <path class="edge" d="M 410,777 V 740"/>
+  <path class="edge" d="M 430,740 V 777"/>
+
+  <!-- Etiquetas principales -->
+  <rect x="139" y="788" width="57" height="22" fill="#f8fbff"/>
+  <text class="edge-label" x="167.5" y="794">caída →</text>
+  <text class="edge-label" x="167.5" y="804">rota LB</text>
+  <rect x="298" y="793" width="69" height="12" fill="#f8fbff"/>
+  <text class="edge-label" x="332.5" y="799">round-robin</text>
+  <rect x="479" y="793" width="75" height="12" fill="#f8fbff"/>
+  <text class="edge-label" x="516.5" y="799">COMPLETE / ABORT</text>
+  <rect x="764" y="788" width="79" height="22" fill="#f8fbff"/>
+  <text class="edge-label" x="803.5" y="794">una copia</text>
+  <text class="edge-label" x="803.5" y="804">por réplica</text>
+  <rect x="957" y="793" width="64" height="12" fill="#f8fbff"/>
+  <text class="edge-label" x="989" y="799">fsync + limpia</text>
+  <rect x="1260" y="788" width="70" height="22" fill="#f8fbff"/>
+  <text class="edge-label" x="1295" y="794">mensaje tardío</text>
+  <text class="edge-label" x="1295" y="804">→ descarta</text>
+  <rect x="339" y="742" width="69" height="22" fill="#f8fbff"/>
+  <text class="edge-label" x="373.5" y="748">registra</text>
+  <text class="edge-label" x="373.5" y="758">OPEN / CLOSED</text>
+  <rect x="439" y="742" width="105" height="22" fill="#f8fbff"/>
+  <text class="edge-label" x="491.5" y="748">reinicio: lee abiertas</text>
+  <text class="edge-label" x="491.5" y="758">→ ABORT; no reanuda</text>
+
+  <!-- Cliente -->
+  <g aria-label="Cliente que inicia un nuevo intento">
+    <ellipse class="control" cx="90" cy="815" rx="38" ry="38"/>
+    <path d="M 94,771 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="90" y="810">Cliente</text>
+    <text class="text node-sub" x="90" y="820">nuevo intento</text>
+  </g>
+
+  <!-- Load Balancer ×L -->
+  <g aria-label="Load Balancers disponibles">
+    <ellipse class="control" cx="254" cy="806" rx="38" ry="38"/>
+    <ellipse class="control" cx="249.5" cy="810.5" rx="38" ry="38"/>
+    <ellipse class="control" cx="245" cy="815" rx="38" ry="38"/>
+    <path d="M 258,762 l -7,6 l 7,6 M 253.5,766.5 l -7,6 l 7,6 M 249,771 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="245" y="810">Load Balancer</text>
+    <text class="text node-sub" x="245" y="820">×L</text>
+  </g>
+
+  <!-- Gateway ×G y sessions.log -->
+  <g aria-label="Gateways disponibles">
+    <ellipse class="control" cx="429" cy="806" rx="38" ry="38"/>
+    <ellipse class="control" cx="424.5" cy="810.5" rx="38" ry="38"/>
+    <ellipse class="control" cx="420" cy="815" rx="38" ry="38"/>
+    <path d="M 433,762 l -7,6 l 7,6 M 428.5,766.5 l -7,6 l 7,6 M 424,771 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="420" y="810">Gateway</text>
+    <text class="text node-sub" x="420" y="820">×G</text>
+  </g>
+  <g aria-label="Registro de sesiones abiertas">
+    <path d="M 335,680 H 491 L 505,694 V 740 H 335 Z" class="file"/>
+    <path d="M 491,680 V 694 H 505" stroke="#b88837" fill="none" stroke-width=".8"/>
+    <text class="text node-small-main" x="420" y="697">sessions.log</text>
+    <text class="text node-small" x="420" y="706">sesiones abiertas / cerradas</text>
+    <text class="text node-small" x="420" y="715">reinicio → ABORT</text>
+    <text class="text node-small" x="420" y="724">no reanuda</text>
+  </g>
+
+  <!-- Exchange control -->
+  <g aria-label="Exchange de control COMPLETE y ABORT">
+    <rect x="575" y="790" width="170" height="50" class="queue"/>
+    <text class="text node-small-main" x="660" y="810">Exchange control</text>
+    <text class="text node-small" x="660" y="820">COMPLETE / ABORT</text>
+  </g>
+
+  <!-- Réplicas consumidoras de control -->
+  <g aria-label="Réplicas consumidoras que reciben control">
+    <ellipse class="control" cx="909" cy="806" rx="38" ry="38"/>
+    <ellipse class="control" cx="904.5" cy="810.5" rx="38" ry="38"/>
+    <ellipse class="control" cx="900" cy="815" rx="38" ry="38"/>
+    <path d="M 913,762 l -7,6 l 7,6 M 908.5,766.5 l -7,6 l 7,6 M 904,771 l -7,6 l 7,6" stroke="#438d78" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="900" y="805">Réplicas</text>
+    <text class="text node-sub" x="900" y="815">consumidoras</text>
+    <text class="text node-sub" x="900" y="825">de control</text>
+  </g>
+
+  <!-- Tombstones persistentes -->
+  <g aria-label="Archivo persistente de tombstones">
+    <path d="M 1040,780 H 1226 L 1240,794 V 850 H 1040 Z" class="file"/>
+    <path d="M 1226,780 V 794 H 1240" stroke="#b88837" fill="none" stroke-width=".8"/>
+    <text class="text node-small-main" x="1140" y="806">tombstones.log</text>
+    <text class="text node-small" x="1140" y="815">client_id terminado</text>
+    <text class="text node-small" x="1140" y="824">persistente · TTL</text>
+  </g>
+  <g aria-label="Tombstone activa">
+    <ellipse class="entity" cx="1390" cy="815" rx="38" ry="38"/>
+    <path d="M 1352,857 H 1428" stroke="#cc980c" fill="none" stroke-width=".8"/>
+    <text class="text node-main" x="1390" y="800">Tombstone</text>
+    <text class="text node-sub" x="1390" y="810">libera estado</text>
+    <text class="text node-sub" x="1390" y="820">y WAL si aplica</text>
+    <text class="text node-sub" x="1390" y="830">ignora tardíos</text>
+  </g>
+</g>
+
+<text class="legend" x="36" y="913">Una sesión interrumpida no se reanuda: el Gateway recuperado publica ABORT, limpia el intento anterior y el cliente comienza otro vía Load Balancer.</text>
+</svg>

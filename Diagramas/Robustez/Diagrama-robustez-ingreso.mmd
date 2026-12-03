@@ -7,29 +7,31 @@ flowchart LR
     RX(("TCP Handler<br/>del Gateway"))
     GW(("Gateway<br/>Collector"))
     CONN(("Conexiones<br/>client_id ↔ socket<br/>memoria de sesión"))
-    SESSION(("Sesiones<br/>resultados y fin<br/>client_id → destino"))
+    SESSION(("Sesiones<br/>deduplica y cierra<br/>client_id → destino"))
+    SLOG["sessions.log<br/>sesiones abiertas<br/>reinicio → ABORT<br/>no reanuda"]
     end
     C1(("Client 1<br/>lee y envía"))
     CC(("Client N<br/>lee y envía"))
-    LB(("Load Balancer<br/>round-robin<br/>asigna Gateway"))
-    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>type, client_id, query_id<br/>resultados / EOF" }
+    LB(("Load Balancer ×L<br/>round-robin<br/>asigna Gateway"))
+    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>type · client_id · query_id<br/>identidad: batch_id / request_id / join_id" }
     F1["Archivo de entrada<br/>artículos"]
     FC["Archivo de entrada<br/>artículos"]
-    DATES@{ shape: h-cyl, label: "article_dates<br/>Q1" }
-    SECTIONS@{ shape: h-cyl, label: "article_sections<br/>Q2" }
-    ABSTRACTS@{ shape: h-cyl, label: "abstracts<br/>Q3 · Q4 · Q5" }
+    DATES@{ shape: h-cyl, label: "article_dates<br/>Q1 · batches (batch_id)" }
+    SECTIONS@{ shape: h-cyl, label: "article_sections<br/>Q2 · batches (batch_id)" }
+    ABSTRACTS@{ shape: h-cyl, label: "abstracts<br/>Q3 · Q4 · Q5<br/>batches + EOF(total_batches=T)" }
     F1 -->|"Artículos"| C1
     FC -->|"Lotes ≤ 100"| CC
-    C1 <-->|"Asigna Gateway<br/>Round-robin"| LB
+    C1 <-->|"Reintenta: rota LB<br/>sesión nueva<br/>client_id nuevo"| LB
     CC <--> LB
     C1 <-->|"TCP directo<br/>Lotes / resultados"| API
     CC <--> API
     API <-->|"Lotes / ACK"| RX
     RX ---|"Registra client_id<br/>Asocia socket"| CONN
-    GW ---|"Cuenta EOF<br/>por consulta y réplica"| SESSION
+    GW ---|"Deduplica + cierra por identidad<br/>Q1/Q5: batches 1..T<br/>Q2: manifiestos + request_id<br/>Q3/Q4: EOF"| SESSION
+    SESSION --- SLOG
     RQ -->|"Busca sesión<br/>según client_id"| GW
     GW -->|"Resultados → espera ACK<br/>Fin al cerrar las consultas"| API
-    RX -->|"Publica lotes + EOF"| DATES
+    RX -->|"Publica batches<br/>con batch_id"| DATES
     RX --> SECTIONS
     RX --> ABSTRACTS
     classDef control fill:#edf7f3,stroke:#438d78,color:#2d475d;
@@ -41,4 +43,4 @@ flowchart LR
     classDef queue fill:#f0f1f9,stroke:#8582b4,color:#2d475d;
     class RQ,DATES,SECTIONS,ABSTRACTS queue;
     classDef file fill:#fff7e9,stroke:#b88837,color:#2d475d;
-    class F1,FC file;
+    class F1,FC,SLOG file;

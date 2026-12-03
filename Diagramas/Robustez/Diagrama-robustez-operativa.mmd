@@ -1,0 +1,76 @@
+%% Mermaid conserva la semántica; el SVG/PNG asociado fija la composición visual.
+%% Robustez operativa · detección y recuperación
+flowchart LR
+    subgraph MON["Monitoreo ×M · elección y detección"]
+        M(("Monitores ×M<br/>M contenedores<br/>un proceso por réplica"))
+        B(("TCP :9091<br/>Bully"))
+        L(("Líder actual<br/>mayor ID vivo"))
+        M <-->|"ELECTION · OK"| B
+        B <-->|"COORDINATOR · HEARTBEAT"| L
+    end
+
+    subgraph ACTIONS["Acciones exclusivas del líder"]
+        HC(("Healthcheck UDP<br/>PING / PONG + nonce"))
+        DS(("Socket<br/>/var/run/docker.sock"))
+        DK(("Docker Engine<br/>restart"))
+        L -->|"cada 1 s"| HC
+        L -->|"al superar el umbral"| DS
+        DS --> DK
+    end
+
+    subgraph TARGETS["Servicios vigilados · grupos representativos"]
+        LB(("Load Balancer<br/>×L"))
+        GW(("Gateway<br/>×G"))
+        WK(("Workers<br/>×N / ×K"))
+        MF(("Monitores<br/>seguidores"))
+    end
+    HC -->|"PING / PONG UDP"| LB
+    HC --> GW
+    HC --> WK
+    HC --> MF
+    DK -->|"reinicia el contenedor"| LB
+    DK --> GW
+    DK --> WK
+    DK --> MF
+
+    subgraph RECOVERY["Recuperación del procesamiento"]
+        MQ@{ shape: h-cyl, label: "RabbitMQ<br/>mensajes pendientes" }
+        SW(("Worker con estado<br/>×N / ×K"))
+        WAL["WAL<br/>(+ snapshot cuando aplica)<br/>volumen persistente"]
+        MEM(("Estado reconstruido<br/>continúa el procesamiento"))
+        MQ -->|"sin ACK → reentrega"| SW
+        SW -->|"registra progreso"| WAL
+        WAL -->|"reinicio → snapshot + replay"| MEM
+    end
+    %% Sin estado, otra réplica reprocesa; con estado, WAL (+ snapshot cuando aplica) reconstruye.
+
+    subgraph CLEANUP["Cierre y abandono de sesiones · limpieza propagada"]
+        C(("Cliente<br/>nuevo intento"))
+        RLB(("Load Balancer<br/>×L"))
+        RGW(("Gateway<br/>×G"))
+        SLOG["sessions.log<br/>sesiones abiertas / cerradas"]
+        CTRL["Exchange control<br/>COMPLETE / ABORT"]
+        REPL(("Réplicas consumidoras<br/>de control"))
+        TLOG["tombstones.log<br/>persistente"]
+        TSTATE(("Tombstone activa<br/>libera estado y WAL si aplica<br/>ignora tardíos"))
+        C -->|"caída / desconexión → rota LB"| RLB
+        RLB -->|"asigna Gateway · round-robin"| RGW
+        RGW <-->|"registra; reinicio → ABORT, no reanuda"| SLOG
+        RGW -->|"COMPLETE / ABORT"| CTRL
+        CTRL -->|"una copia por réplica"| REPL
+        REPL -->|"fsync y limpieza"| TLOG
+        TLOG --> TSTATE
+    end
+
+    classDef control fill:#edf7f3,stroke:#438d78,color:#2d475d;
+    class M,L,DK,LB,GW,WK,MF,SW,C,RLB,RGW,REPL control;
+    classDef boundary fill:#eaf3fd,stroke:#368be6,color:#2d475d;
+    class B,HC,DS boundary;
+    classDef entity fill:#fff5db,stroke:#cc980c,color:#2d475d;
+    class MEM,TSTATE entity;
+    classDef queue fill:#f0f1f9,stroke:#8582b4,color:#2d475d;
+    class MQ queue;
+    classDef exchange fill:#f0f1f9,stroke:#8582b4,color:#2d475d;
+    class CTRL exchange;
+    classDef file fill:#fff7e9,stroke:#b88837,color:#2d475d;
+    class WAL,SLOG,TLOG file;
