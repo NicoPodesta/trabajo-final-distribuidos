@@ -297,16 +297,24 @@ Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en
 | `historical_counts` | `[4]` (artículo A, hasta 2020) |
 | `recent_articles` | `(urlB, 3)` (artículo B, desde 2021) |
 
-### 3.6. Q3 — Intersección de vocabulario (inglés y francés)
-
-<!-- TODO: reescribir como ficha (Qué hace, Mensajes, Replicación, Estado, Termina cuando, Decisiones), conservando las decisiones y las figuras. -->
+### 3.6. Q3 — Palabras compartidas en inglés y francés
 
 ![Diagrama de robustez de Q3](Diagramas/Robustez/DIagrama-robustez-q3.png)
 *Figura 10 — Robustez de Q3 (fuente en [DIagrama-robustez-q3.mmd](Diagramas/Robustez/DIagrama-robustez-q3.mmd)).*
 
-El `Tokenizer` normaliza cada abstract (minúsculas, remoción de stopwords y de tokens puramente numéricos) y particiona las palabras con hash determinístico hacia `vocabulary_0..K-1`. De este modo todas las apariciones en inglés y francés de una misma palabra llegan siempre al mismo `q3_vocabulary_join`, sin necesidad de un nodo central que cruce vocabularios. Por cada batch recibido, el Tokenizer publica un mensaje (aunque vacío) en todos los shards.
+<!-- TODO figura 10 (Q3): "EOF tras T Tokenizers" ya no aplica; el join cierra cuando conoce T y vio los batches de 1 a T. Se mantiene "K Joins, K EOF". -->
 
-Cada `q3_vocabulary_join` mantiene por cliente el conjunto de palabras vistas en cada idioma y, ni bien una palabra aparece en ambos idiomas, la incluye en el resultado de ese `(join_id, batch_id)` para emitirla en streaming sin esperar al final de la entrada. El Gateway deduplica los resultados de Q3 por `(join_id, batch_id)` y cierra la consulta al recibir el EOF de los $K$ joins. Internamente, cada join cierra cuando su `watermark` completa todos los batches `1..total_batches`.
+**Q3 Vocabulary Join**
+
+* **Qué hace:** devuelve las palabras que aparecen tanto en abstracts en inglés como en francés de un mismo cliente, sin repetir y sin filtrar por fecha.
+* **Mensajes:** consume `vocabulary_<i>`: por cada batch, los pares `(word, language)` que le tocan según el hash de la palabra, ya normalizados por el Tokenizer (minúsculas, sin stopwords ni tokens numéricos) y sin repetir dentro del batch. El Tokenizer envía un mensaje por batch a cada Q3 Vocabulary Join, aunque vaya vacío, para que cada uno vea todos los números de 1 a `T`. Publica en `results_<gatewayID>` un resultado por batch con las palabras que acaban de aparecer en los dos idiomas, solo si hay alguna, y al terminar un EOF con su `join_id`.
+* **Replicación:** se puede replicar. Cada Q3 Vocabulary Join tiene su cola `vocabulary_<i>` y un único consumidor.
+* **Estado:** por cliente, para cada palabra, si apareció en inglés, en francés y si ya se envió.
+* **Termina cuando:** recibió el EOF con `T` y vio todos los batches de 1 a `T`. Entonces publica lo pendiente y su EOF. El Gateway cierra Q3 cuando llegaron los EOF de los `K` joins (ver 3.2).
+* **Decisiones:**
+  * **Reparto por palabra:** el Tokenizer envía cada palabra a la cola que corresponde a `fnv32a(word) % K`. Así todas las apariciones de una palabra, en inglés y en francés, llegan al mismo join, sin un nodo central que cruce los vocabularios.
+  * **Resultados en streaming:** una palabra se publica ni bien aparece en los dos idiomas, sin esperar al final de la entrada, y una sola vez. La versión en inglés y la francesa pueden llegar en cualquier orden, en el mismo batch o en batches distintos.
+  * **Resultados identificables:** cada resultado indica qué join lo produjo (`join_id`) y de qué batch viene (`batch_id`). Con eso el Gateway reconoce un resultado que le llega repetido y no lo envía dos veces al cliente.
 
 ### 3.7. Q4 — Top 20 de palabras más frecuentes
 
@@ -353,6 +361,8 @@ En lugar de coordinar el cierre con barreras entre réplicas de una misma etapa,
 <!-- NOTAS desde Q1, para la sección 4: (1) el filter no tiene WAL: solo tombstones persistentes (`tombstones.log`) y escucha su cola de control `q1_filter_<id>` para ABORT/COMPLETE. (2) Publica los resultados con publisher confirms antes de hacer ACK. (3) Ignora el EOF "legacy" que pudiera llegar por `article_dates`. (4) El gateway deduplica los resultados de Q1 por `batch_id` con `batchTracker` y cierra al completar 1..T. -->
 
 <!-- NOTAS desde Q2, para la sección 4: Q2 Filter: tombstones y cola de control `q2_filter_<id>`; publica pedidos y manifiesto con publisher confirms antes del ACK; el `request_id` estable y el fetcher fijo permiten reprocesar un batch reentregado sin duplicar. Image Fetcher: caché de imágenes completas y WAL de salidas confirmadas, para no volver a descargar de Wikimedia tras un reinicio del filter o del fetcher (segundo motivo del reparto por hash); la descarga parcial se renombra al completarse; el pedido se confirma al publicar (indica publicación en RabbitMQ, no que el cliente la guardó); cancela las descargas activas ante ABORT/COMPLETE; hallazgo abierto: `DATA_DIR=/data` sin volumen con nombre en el compose. Gateway y cliente: descartan resultados y manifiestos repetidos; el cliente elimina las imágenes incompletas al cerrar. -->
+
+<!-- NOTAS desde Q3, para la sección 4: Q3 Vocabulary Join: WAL incremental por cliente (`kindQ3Input`, `kindQ3ResultConfirmed`, `kindQ3EOFConfirmed`); al recuperar reenvía solo los resultados no confirmados y el EOF si faltaba; tombstones y cola de control; healthcheck y está en los TARGETS del monitor; confirma el mensaje recién después de procesarlo y publicar sus resultados; ante un mensaje inválido o un error de publicación lo rechaza con reencolado y detiene el consumo. Gateway: descarta resultados repetidos por (`join_id`, `batch_id`) y EOF repetidos por `join_id`. -->
 
 ### 4.2. Persistencia de estado y control de duplicados (WAL)
 
