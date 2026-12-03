@@ -436,7 +436,29 @@ Un monitor reinicia a todos los contenedores del sistema salvo al cliente (4.3).
 | **Etapas con estado:** Image Fetcher, Q3 Vocabulary Join, Q4 Word Counter, Q4 Top 20 Merger, Q5 Avg Partial, Q5 Avg Aggregator y Q5 Filter | El estado en memoria | Se reconstruye desde el WAL y se completa lo que faltaba emitir (4.7) |
 | **Monitor** | La detección de caídas, si era el líder | Los demás monitores eligen un líder nuevo (4.4) |
 
-<!-- TODO: lo que sigue es texto viejo, se reordena en 4.3 a 4.11 según el esqueleto (detección y reinicio; Bully; identidad del batch y deduplicación; cierre por identidad; WAL y snapshot; confirms y ACK al final; ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: deadlock sin error en detección y reinicio; panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
+### 4.3. Detección de caídas y reinicio
+
+Para detectar y reiniciar contenedores caídos se implementaron los monitores: contenedores propios, separados de los que procesan datos. Cada uno recibe la lista de contenedores a vigilar y, mientras es líder, verifica periódicamente que cada uno responda. Cuando uno deja de responder, le pide a Docker que lo reinicie. Qué monitor es el líder lo decide Bully (4.4).
+
+* **Falla que resuelve:** un contenedor que cae no vuelve solo, y la etapa que lo contenía deja de avanzar.
+* **Cómo funciona:**
+  * El líder le envía a cada contenedor un `PING` por UDP con un identificador único (*nonce*) una vez por segundo y espera un `PONG` con el mismo nonce durante 500 ms. El nonce evita confundir la respuesta atrasada de un ping anterior.
+  * Cuando un contenedor acumula varios pings seguidos sin respuesta, se lo reinicia.
+  * Aunque el mensaje sea un `PING`, se trata de un *healthcheck* y no de un simple ping de red, porque la respuesta refleja el estado del componente: un worker que sufre un error del que no puede recuperarse, por ejemplo una falla al escribir el WAL, deja de responder a propósito. El monitor lo reinicia como si hubiera caído.
+  * Docker se usa solo para reiniciar. Que un contenedor esté vivo lo decide la respuesta al `PING`, no Docker.
+* **Configuración:**
+  * `TARGETS`: lista de contenedores que vigila el monitor.
+  * `MAX_MISSED_PINGS` (5): cantidad de pings seguidos sin respuesta antes de reiniciar un contenedor.
+  * `RESTART_COOLDOWN_SEC` (8): segundos que se espera antes de volver a reiniciar el mismo contenedor, para darle tiempo a arrancar.
+  * `STARTUP_GRACE_SEC` (5): segundos que espera un monitor, después de convertirse en líder, antes de empezar a hacer pings.
+  * Para pedir el reinicio, el monitor se comunica con Docker por el socket `/var/run/docker.sock`, que se monta solo en los contenedores de los monitores.
+* **Límites:** una rutina colgada sin error (por ejemplo, un deadlock) no se detecta, porque el proceso sigue respondiendo el `PING`.
+* **Alternativas descartadas:**
+  * *Heartbeats desde cada contenedor hacia el monitor:* cada contenedor tendría que saber quién es el líder, y el líder cambia con cada elección. Con el `PING` los contenedores son pasivos, y cada componente decide a su manera cuándo responder.
+  * *Responder `NOK` ante un error:* el monitor ya cuenta como fallida cualquier respuesta distinta de `PONG`, así que daría lo mismo. Se decidió dejar de responder, que es más simple.
+* **Implementación:** el responder de cada contenedor está en `common/healthcheck`. Los pings, los umbrales y el reinicio están en `monitor/monitor`, en `healthchecker.go` y `docker_restarter.go`.
+
+<!-- TODO: lo que sigue es texto viejo, se reordena en 4.4 a 4.11 según el esqueleto (Bully; identidad del batch y deduplicación; cierre por identidad; WAL y snapshot; confirms y ACK al final; ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: deadlock sin error en detección y reinicio; panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
 
 ### Pendiente A. Cierre de consultas por `batch_id` y deduplicación
 

@@ -176,7 +176,7 @@ make logs
 - Cada join cierra un cliente por identidad: el Tokenizer envía a todos los joins un EOF con `total_batches`, y el join termina cuando conoce `T` y vio todos los batches de 1 a `T`. No cuenta EOFs ni necesita coordinador.
 - Cada join tiene un único consumidor, un WAL por cliente, tombstones para los clientes terminados o abortados y healthcheck.
 - Al cerrar, el join publica su resultado con `join_id` y `batch_id`, y su EOF. Si no recibió palabras o no encontró coincidencias, igual publica el EOF.
-- El Gateway espera tantos EOFs de Q3 como joins haya y descarta los resultados repetidos por `join_id` y `batch_id`. El cliente recibe el EOF final cuando terminan todas las consultas esperadas.
+- El Gateway espera tantos EOFs de Q3 como joins haya. Cada resultado indica qué join lo produjo (`join_id`) y de qué batch viene (`batch_id`), así el Gateway reconoce uno repetido y no lo envía dos veces al cliente. El cliente recibe el EOF final cuando terminan todas las consultas esperadas.
 
 ### Q4
 
