@@ -557,7 +557,24 @@ Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher) lo pierden si el 
 
 <!-- TODO figura: secuencia del orden de operaciones al recibir un mensaje con WAL (decodificar, tombstone, duplicado, WAL, aplicar, publicar con confirms, EMITIDO, tombstone, ACK) y de la recuperación. -->
 
-<!-- TODO: lo que sigue es texto viejo, se reordena en 4.7 a 4.10 según el esqueleto (confirms y ACK al final; ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
+### 4.7. Publicación confiable: *confirms* y `ACK` al final
+
+Cada etapa toma un mensaje de su cola de entrada, lo procesa y publica el resultado en su cola de salida. El `ACK` sobre la cola de entrada no significa "recibí el mensaje", sino "terminé de procesarlo, podés borrarlo". Para que eso sea cierto, el resultado tiene que estar ya en la cola de salida.
+
+* **Falla que resuelve:** publicar a través del middleware (`common/middleware`, la capa del proyecto sobre la librería AMQP) retorna cuando el mensaje salió por el socket, no cuando RabbitMQ lo recibió. Si la etapa hace el `ACK` apenas publicó y cae en ese intervalo, el mensaje ya se borró de la cola de entrada y el resultado nunca llegó a la cola de salida: ese batch se pierde y nadie lo reprocesa.
+* **Cómo funciona:**
+  * Cada etapa procesa un mensaje de su cola de entrada en este orden:
+    1. Guarda el mensaje en el WAL.
+    2. Publica cada resultado en su cola de salida y espera que RabbitMQ confirme que lo recibió. Para eso los canales de publicación trabajan en modo *confirm*.
+    3. Recién entonces envía el `ACK` del mensaje de entrada.
+  * La confirmación va de RabbitMQ al productor y cubre el resultado en la cola de salida. El `ACK` va del consumidor a RabbitMQ y cubre el mensaje de la cola de entrada. Al enviar el `ACK` al final, nunca se borra un mensaje de entrada cuyos resultados no estén en la cola de salida.
+  * Si RabbitMQ rechaza un mensaje o no lo confirma a tiempo, el worker se marca con error y se reinicia (4.3).
+  * Si el worker cae en cualquier punto antes del `ACK`, RabbitMQ reentrega el mensaje de la cola de entrada y la etapa siguiente descarta lo que ya había recibido, por su `batch_id` (4.5). Un mensaje nunca se pierde, a lo sumo se repite. Como los repetidos se descartan, cada resultado le llega al cliente final exactamente una vez.
+* **Configuración:** tiempo de espera de cada confirmación: 10 s.
+* **Alternativas descartadas:** *publicar sin confirmaciones.* Deja el hueco de la falla de arriba: un mensaje de entrada borrado con un resultado que nunca llegó.
+* **Implementación:** `common/middleware` (`CreateConfirmedQueueMiddleware` y `Connections.ConfirmedQueue`) y cada worker en el punto donde publica.
+
+<!-- TODO: lo que sigue es texto viejo, se reordena en 4.8 a 4.10 según el esqueleto (ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
 
 <!-- NOTAS desde Q1, para la sección 4: (1) el filter no tiene WAL: solo tombstones persistentes (`tombstones.log`) y escucha su cola de control `q1_filter_<id>` para ABORT/COMPLETE. (2) Publica los resultados con publisher confirms antes de hacer ACK. (3) Ignora el EOF "legacy" que pudiera llegar por `article_dates`. (4) El gateway deduplica los resultados de Q1 por `batch_id` con `batchTracker` y cierra al completar 1..T. -->
 
