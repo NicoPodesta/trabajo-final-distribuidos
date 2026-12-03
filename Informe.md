@@ -74,14 +74,14 @@ El cliente pide un Gateway al Load Balancer, que lo asigna por *round-robin*, y 
 
 El Tokenizer normaliza el abstract de cada artículo y publica, por cada batch:
 
-* `vocabulary_<i>` → **Q3 Vocabulary Join:** pares `(word, language)` sin repetir dentro del batch. La cola se elige con `fnv32a(word) % K`.
-* `word_counts_<i>` → **Q4 Word Counter:** pares `(word, count)`, donde `count` es en cuántos abstracts del batch aparece la palabra. Misma partición por hash.
-* `historical_counts_<r>` → **Q5 Avg Partial:** la cantidad de palabras del abstract de cada artículo hasta 2020. La cola se elige por `batch_id mod R`.
+* `vocabulary_<k>` → **Q3 Vocabulary Join:** pares `(word, language)` sin repetir dentro del batch. La cola se elige con `fnv32a(word) % K`.
+* `word_counts_<k>` → **Q4 Word Counter:** pares `(word, count)`, donde `count` es en cuántos abstracts del batch aparece la palabra. Misma partición por hash.
+* `historical_counts_<k>` → **Q5 Avg Partial:** la cantidad de palabras del abstract de cada artículo hasta 2020. La cola se elige por `batch_id mod K`.
 * `recent_articles` → **Q5 Filter:** pares `(url, n_words)` de los artículos desde 2021.
 
 Entre las etapas siguientes viaja:
 
-* **Q2 Filter** → `image_downloads_<i>` → **Image Fetcher:** un pedido de descarga por artículo seleccionado. Además publica hacia el Gateway un manifiesto por batch con los pedidos que le corresponden. El fetcher devuelve cada imagen en fragmentos de 64 KB.
+* **Q2 Filter** → `image_downloads_<k>` → **Image Fetcher:** un pedido de descarga por artículo seleccionado. Además publica hacia el Gateway un manifiesto por batch con los pedidos que le corresponden. El fetcher devuelve cada imagen en fragmentos de 64 KB.
 * **Q4 Word Counter** → `partial_top20` → **Q4 Top 20 Merger:** su top 20 local `(word, count)`, con el id de shard.
 * **Q5 Avg Partial** → `avg_partials` → **Q5 Avg Aggregator:** `(shard, sum, count)`.
 * **Q5 Avg Aggregator** → exchange `q5_average` → **Q5 Filter:** el promedio del cliente.
@@ -116,7 +116,7 @@ Cada componente es un ejecutable propio bajo `golang/src/`. Lo que comparten est
 * `resultpublisher`: publica los resultados de un cliente en la cola `results_<gatewayID>` del gateway que lo atiende, reutilizando conexiones.
 * `healthcheck`: responde los pings UDP de los monitores y permite que un proceso deje de responder cuando detecta un error propio.
 * `wal`, `walstage`: registro en disco por cliente y lo necesario para recuperar estado.
-* `watermark`, `batchshard`: qué `batch_id` ya se procesaron y a qué réplica le toca cada uno (`batch_id mod R`).
+* `watermark`, `batchshard`: qué `batch_id` ya se procesaron y a qué réplica le toca cada uno (`batch_id mod K`).
 * `control`, `tombstone`: liberan el estado de un cliente cuya sesión terminó o murió mendiante un mensaje `COMPLETE` o `ABORT` desde el gateway a otros componentes con estado. Se crea un archivo Tombstone en el componente donde se registra que proceso se encuentra muerto.
 
 ---
@@ -157,13 +157,14 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 | Resultado | `results_<gatewayID>` | `query_id` (1 a 5), `batch_id`, `records`, y `filter_id` o `join_id` cuando cierra cada réplica |
 | Fragmento de imagen | `results_<gatewayID>` | El fragmento de una imagen de Q2 (`image_id`, `seq`, `last`, bytes) |
 | Manifiesto | `results_<gatewayID>` | `batch_id` y `request_ids`: las imágenes que corresponden a ese batch |
-| Pedido de descarga | `image_downloads_<i>` | `request` con `request_id`, `name`, `url` e `image_ref` |
+| Pedido de descarga | `image_downloads_<k>` | `request` con `request_id`, `name`, `url` e `image_ref` |
 | Promedio | Exchange `q5_average` | Un solo valor, el promedio del cliente |
 | Control | Exchange `control` | Texto plano, no JSON: `ABORT <clientID>` o `COMPLETE <clientID>` |
 
 *Configuración de RabbitMQ.*
 
-* **Colas compartidas y particionadas:** las compartidas (`article_dates`, `article_sections`, `abstracts`, `recent_articles`) las consumen en competencia las réplicas de una etapa: cada mensaje lo procesa una sola. Las particionadas (`vocabulary_<i>`, `word_counts_<i>`, `historical_counts_<r>`, `image_downloads_<i>`) tienen un consumidor fijo por cola.
+* **Colas compartidas:** las `N` réplicas de una etapa las consumen en competencia (`article_dates`, `article_sections`, `abstracts`, `recent_articles`). Cada mensaje lo procesa una sola, la que esté libre.
+* **Colas con afinidad:** cada una de las `K` réplicas de una etapa tiene su propia cola, `<nombre>_<k>` con `k` de 0 a `K-1`, y la consume ella sola (`vocabulary_<k>`, `word_counts_<k>`, `historical_counts_<k>`, `image_downloads_<k>`). Quien publica elige la cola con una clave, por ejemplo `fnv32a(word) % K`, así que una misma clave llega siempre a la misma réplica. Por eso `K`, la cantidad de réplicas de la etapa que consume la cola, no cambia mientras el sistema corre: si cambiara, la misma palabra iría a otra réplica.
 * **Confirmación y `prefetch`:** un consumidor confirma cada mensaje (`ack`) recién cuando terminó de procesarlo; hasta entonces RabbitMQ lo conserva. El `prefetch` es la cantidad de mensajes sin confirmar que RabbitMQ puede entregarle por adelantado a un consumidor. En la configuración de evaluación vale 4 en Q1 Filter y Q2 Filter, y 20 en el Tokenizer, Q3 Vocabulary Join, Q4 Word Counter, Q5 Avg Partial y Q5 Filter.
 
 *Monitoreo.* Los procesos responden pings por UDP: `PING:<nonce>` y la respuesta `PONG:<nonce>`. Entre los monitores, el algoritmo Bully usa TCP con un mensaje binario de 8 bytes (`tipo` y `id` del emisor, ambos `uint32`): `ELECTION` (1), `OK` (2), `COORDINATOR` (3) y `HEARTBEAT` (4). Ambos se explican en la sección 4.
@@ -234,25 +235,25 @@ Q2 se divide en dos etapas para no consultar Internet por artículos que no cump
 **Q2 Filter**
 
 * **Qué hace:** selecciona los artículos modificados hasta 2020 inclusive que tienen una sección `biography` o `biographie` y una referencia de imagen.
-* **Mensajes:** consume `article_sections`. Por cada artículo seleccionado publica un pedido en `image_downloads_<i>` (`request_id`, `name`, `url`, `image_ref`). Por cada batch publica además un manifiesto para el Gateway, con el `batch_id` y los `request_id` de ese batch, aunque la lista esté vacía.
+* **Mensajes:** consume `article_sections`. Por cada artículo seleccionado publica un pedido en `image_downloads_<k>` (`request_id`, `name`, `url`, `image_ref`). Por cada batch publica además un manifiesto para el Gateway, con el `batch_id` y los `request_id` de ese batch, aunque la lista esté vacía.
 * **Replicación:** se puede replicar. Las réplicas compiten por `article_sections`.
 * **Estado:** ninguno.
 * **Termina cuando:** no cierra la consulta: el Gateway la cierra al recibir los manifiestos de 1 a `T` y todas las imágenes que declaran (ver 3.2).
 * **Decisiones:**
   * **`request_id` determinístico:** `<batch_id>:<índice>`. Si un batch se reentrega, genera los mismos pedidos.
-  * **Un fetcher fijo por imagen:** se elige con `fnv32a(clientID, request_id) % N`. Los fragmentos de una imagen salen siempre de un solo fetcher y no se intercalan con los de otro. El hash incluye el `request_id`, no solo el cliente, para que la carga se reparta parejo.
+  * **Un fetcher fijo por imagen:** se elige con `fnv32a(clientID, request_id) % K`. Los fragmentos de una imagen salen siempre de un solo fetcher y no se intercalan con los de otro. El hash incluye el `request_id`, no solo el cliente, para que la carga se reparta parejo.
   * **Un manifiesto por batch:** el Gateway sabe qué imágenes esperar sin depender de un EOF de los fetchers.
 
 **Image Fetcher**
 
 * **Qué hace:** descarga cada imagen de Wikimedia por HTTPS (`image_ref`), la parte en fragmentos de 64 KiB y los publica para el cliente. Si no la puede descargar, publica un `Q2Result` sin imagen, con el motivo en `error_kind` (por ejemplo `http_404` o `http_429`).
-* **Mensajes:** consume `image_downloads_<i>` y publica en `results_<gatewayID>` fragmentos (`Q2ImageChunk`) o el `Q2Result` de error.
+* **Mensajes:** consume `image_downloads_<k>` y publica en `results_<gatewayID>` fragmentos (`Q2ImageChunk`) o el `Q2Result` de error.
 * **Replicación:** se puede replicar. Cada fetcher tiene su propia cola, así que no compiten.
 * **Estado:** la imagen que está bajando, en un archivo temporal que se borra al publicarla.
 * **Termina cuando:** no cierra la consulta: el Gateway da por completo cada pedido cuando recibe el último fragmento de la imagen o, si no se pudo descargar, el `Q2Result` con el error.
 * **Decisiones:**
   * **Etapas separadas:** un receptor de pedidos, descargadores configurables (`Q2_DOWNLOAD_WORKERS`) y un único publicador. Se publica una imagen mientras se descargan otras. Un tope de pedidos pendientes (`Q2_MAX_PENDING_REQUESTS`) evita acumular trabajo.
-  * **Una descarga por segundo en total:** la API externa tiene cuotas de uso, así que las descargas se espacian. Los Image Fetchers se turnan sin comunicarse: usan el reloj y el fetcher de id `i` solo inicia una descarga en los segundos que cumplen `segundo mod N = i`, con `N` la cantidad de fetchers. Así, en cada segundo le toca iniciar a uno solo.
+  * **Una descarga por segundo en total:** la API externa tiene cuotas de uso, así que las descargas se espacian. Los Image Fetchers se turnan sin comunicarse: usan el reloj, y el fetcher número `k` solo inicia una descarga en los segundos que cumplen `segundo mod K = k`, con `K` la cantidad de Image Fetchers. Así, en cada segundo le toca iniciar a uno solo.
   * **Timeout y reintentos:** cada descarga tiene un timeout total de 5 s, reintentos incluidos, y hasta 3 reintentos. Se reintenta ante errores de red y respuestas 408 y 429, esperando 1 s o lo que indique el encabezado `Retry-After` si entra en el timeout.
   * **Validación de la descarga:** una respuesta vacía, o de un tamaño distinto de `Content-Length`, se trata como error y se reintenta.
   * **La imagen no pasa entera por memoria:** se descarga a un archivo y se lee por fragmentos.
@@ -273,12 +274,12 @@ Q2 se divide en dos etapas para no consultar Internet por artículos que no cump
 
 * **Qué hace:** normaliza el abstract de cada artículo y, por cada batch, publica las cuatro salidas que alimentan Q3, Q4 y Q5.
 * **Normalización:** pasa el texto a minúsculas, extrae las palabras (secuencias de letras, dígitos y `_`) y descarta las stopwords (las listas de NLTK en inglés y francés, las mismas del notebook de referencia) y los tokens formados solo por dígitos.
-* **Mensajes:** consume `abstracts`. Por cada batch publica en `vocabulary_<i>`, `word_counts_<i>`, `historical_counts_<r>` y `recent_articles` (contenido en 2.2). Al recibir el EOF con `T`, lo reenvía a esas mismas colas.
+* **Mensajes:** consume `abstracts`. Por cada batch publica en `vocabulary_<k>`, `word_counts_<k>`, `historical_counts_<k>` y `recent_articles` (contenido en 2.2). Al recibir el EOF con `T`, lo reenvía a esas mismas colas.
 * **Replicación:** se puede replicar. Las réplicas compiten por la cola `abstracts`.
 * **Estado:** ninguno. Cualquier réplica puede procesar cualquier batch.
 * **Decisiones:**
   * **Un mensaje por batch y por destino, aunque vaya vacío.** Así cada consumidor ve todos los números de 1 a `T` y sabe cuándo cerró.
-  * **El reparto depende de lo que cada consumidor necesita.** Las palabras (Q3 y Q4) se reparten por `fnv32a(word) % K`, para que todas las apariciones de una palabra lleguen al mismo shard: las de inglés y francés se cruzan en un mismo join, y cada counter cuenta una parte disjunta. Los conteos de Q5 se reparten por `batch_id mod R`, para que un batch reentregado caiga siempre en el mismo partial y se pueda descartar como repetido.
+  * **El reparto depende de lo que cada consumidor necesita.** Las palabras (Q3 y Q4) se reparten por `fnv32a(word) % K`, con `K` la cantidad de réplicas de la etapa que las consume, para que todas las apariciones de una palabra lleguen al mismo shard: las de inglés y francés se cruzan en un mismo join, y cada counter cuenta una parte disjunta. Los conteos de Q5 se reparten por `batch_id mod K`, para que un batch reentregado caiga siempre en el mismo partial y se pueda descartar como repetido.
   * **Los abstracts vacíos no cuentan para Q5.** Un abstract no vacío que queda sin palabras sí cuenta, con 0.
 
 **Ejemplo.** Un batch con dos artículos:
@@ -307,8 +308,8 @@ Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en
 **Q3 Vocabulary Join**
 
 * **Qué hace:** devuelve las palabras que aparecen tanto en abstracts en inglés como en francés de un mismo cliente, sin repetir y sin filtrar por fecha.
-* **Mensajes:** consume `vocabulary_<i>`: por cada batch, los pares `(word, language)` que le tocan según el hash de la palabra, ya normalizados por el Tokenizer (minúsculas, sin stopwords ni tokens numéricos) y sin repetir dentro del batch. El Tokenizer envía un mensaje por batch a cada Q3 Vocabulary Join, aunque vaya vacío, para que cada uno vea todos los números de 1 a `T`. Publica en `results_<gatewayID>` un resultado por batch con las palabras que acaban de aparecer en los dos idiomas, solo si hay alguna, y al terminar un EOF con su `join_id`.
-* **Replicación:** se puede replicar. Cada Q3 Vocabulary Join tiene su cola `vocabulary_<i>` y un único consumidor.
+* **Mensajes:** consume `vocabulary_<k>`: por cada batch, los pares `(word, language)` que le tocan según el hash de la palabra, ya normalizados por el Tokenizer (minúsculas, sin stopwords ni tokens numéricos) y sin repetir dentro del batch. El Tokenizer envía un mensaje por batch a cada Q3 Vocabulary Join, aunque vaya vacío, para que cada uno vea todos los números de 1 a `T`. Publica en `results_<gatewayID>` un resultado por batch con las palabras que acaban de aparecer en los dos idiomas, solo si hay alguna, y al terminar un EOF con su `join_id`.
+* **Replicación:** se puede replicar. Cada Q3 Vocabulary Join tiene su propia cola, `vocabulary_<k>`, y una palabra llega siempre al mismo (cola con afinidad, ver 3.1).
 * **Estado:** por cliente, para cada palabra, si apareció en inglés, en francés y si ya se envió.
 * **Termina cuando:** recibió el EOF con `T` y vio todos los batches de 1 a `T`. Entonces publica lo pendiente y su EOF. El Gateway cierra Q3 cuando llegaron los EOF de los `K` joins (ver 3.2).
 * **Decisiones:**
@@ -318,12 +319,31 @@ Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en
 
 ### 3.7. Q4 — Top 20 de palabras más frecuentes
 
-<!-- TODO: reescribir como ficha (Qué hace, Mensajes, Replicación, Estado, Termina cuando, Decisiones), conservando las decisiones y las figuras. -->
-
 ![Diagrama de robustez de Q4](Diagramas/Robustez/DIagrama-robustez-q4.png)
 *Figura 11 — Robustez de Q4 (fuente en [DIagrama-robustez-q4.mmd](Diagramas/Robustez/DIagrama-robustez-q4.mmd)).*
 
-Con el mismo particionamiento sobre las palabras, el `Tokenizer` envía a cada shard `word_counts_<i>` los conteos por batch (cuántos abstracts del batch contienen cada término). Cada `q4_word_counter` acumula frecuencias de su partición disjunta y, cuando completa `1..total_batches`, calcula su top 20 local y lo envía a `q4_top20_merger`. Alcanza con enviar los 20 mejores de cada shard porque cualquier palabra fuera del top 20 local ya tiene al menos veinte palabras por delante en su propia partición y nunca podría ingresar al top 20 global. El `Merger` deduplica los parciales por `shard_id` y, cuando recibió los de todos los shards, publica el top 20 definitivo aplicando el desempate determinístico (por palabra ascendente) y el EOF de Q4 hacia el Gateway.
+<!-- TODO figura 11 (Q4): sacar "Tops + EOF" y "Top global tras K EOF": los Q4 Word Counter no envían EOF al Merger; el Merger cierra cuando tiene el top de cada uno de los K shards. -->
+
+**Q4 Word Counter**
+
+* **Qué hace:** cuenta, por cliente, en cuántos abstracts aparece cada palabra que le toca (una vez por abstract, sin stopwords) y publica su top 20 local.
+* **Mensajes:** consume `word_counts_<k>`: por cada batch, pares `(word, count)`, donde `count` es en cuántos abstracts del batch aparece la palabra (ver el ejemplo en 3.5). El Tokenizer envía un mensaje por batch a cada Q4 Word Counter, aunque vaya vacío, para que cada uno vea todos los números de 1 a `T`. Publica en `partial_top20` su top 20 junto con su id de shard.
+* **Replicación:** se puede replicar. Cada Q4 Word Counter tiene su propia cola, `word_counts_<k>`, y una palabra llega siempre al mismo (cola con afinidad, ver 3.1).
+* **Estado:** por cliente, el conteo de cada palabra y qué batches ya vio.
+* **Termina cuando:** recibió el EOF con `T` y vio todos los batches de 1 a `T`. Entonces publica su top 20 local.
+* **Decisiones:**
+  * **Reparto por palabra:** es el mismo hash que usa Q3, `fnv32a(word) % K`. Cada Q4 Word Counter cuenta una parte disjunta del vocabulario, así que el conteo de una palabra está completo en un solo lugar.
+  * **Alcanza con el top 20 local:** una palabra fuera del top 20 de su shard ya tiene al menos veinte palabras por delante, así que no puede entrar al top 20 global.
+  * **Desempate determinístico:** se ordena por cantidad descendente y, si empatan, por palabra ascendente. El resultado no depende del orden en que llegaron los batches.
+
+**Q4 Top 20 Merger**
+
+* **Qué hace:** junta los tops parciales de todos los Q4 Word Counter y publica el top 20 global.
+* **Mensajes:** consume `partial_top20` y publica en `results_<gatewayID>` los 20 resultados `(word, count)` y un EOF.
+* **Replicación:** es único, porque necesita los tops de todos los shards de un cliente.
+* **Estado:** por cliente, el top recibido de cada shard.
+* **Termina cuando:** tiene el top de cada uno de los `K` shards. Entonces publica el top global y el EOF, con el que el Gateway cierra Q4 (ver 3.2).
+* **Decisiones:** **un top por shard**, identificado por su `shard`. Si el mismo top parcial llega dos veces se toma una sola vez, así el top global no repite palabras.
 
 ### 3.8. Q5 — Artículos recientes por encima del promedio histórico
 
@@ -364,6 +384,8 @@ En lugar de coordinar el cierre con barreras entre réplicas de una misma etapa,
 
 <!-- NOTAS desde Q3, para la sección 4: Q3 Vocabulary Join: WAL incremental por cliente (`kindQ3Input`, `kindQ3ResultConfirmed`, `kindQ3EOFConfirmed`); al recuperar reenvía solo los resultados no confirmados y el EOF si faltaba; tombstones y cola de control; healthcheck y está en los TARGETS del monitor; confirma el mensaje recién después de procesarlo y publicar sus resultados; ante un mensaje inválido o un error de publicación lo rechaza con reencolado y detiene el consumo. Gateway: descarta resultados repetidos por (`join_id`, `batch_id`) y EOF repetidos por `join_id`. -->
 
+<!-- NOTAS desde Q4, para la sección 4: Q4 Word Counter: WAL por cliente con cada batch recibido tal cual, y snapshot cada 100 registros (JSON con los conteos, la marca de agua y el total) para acotar el log y la recuperación; tombstones y cola de control `q4_word_counter_<k>`; publica el top con confirms y registra `EMITIDO` después, para no reemitir. Q4 Top 20 Merger: WAL con el top recibido de cada shard y `EMITIDO`; tombstones y cola de control; un top repetido no se cuenta dos veces. Si un contador cae después de publicar y antes de `EMITIDO`, reemite el top y el Merger lo toma una sola vez. -->
+
 ### 4.2. Persistencia de estado y control de duplicados (WAL)
 
 Los workers stateless (`tokenizer`, `q1_filter`, `q2_filter`) pueden caerse y reiniciarse en cualquier momento: como hacen `ack()` en RabbitMQ **después** de recibir el *publisher confirm* de todas sus salidas, cualquier mensaje vuelve a la cola y lo procesa otra réplica. Si llegaron a publicar algo antes de caer y se reenvía el mismo `batch_id`, el receptor siguiente lo deduplica.
@@ -402,7 +424,7 @@ Todos los procesos en Go capturan `SIGTERM` y `SIGINT` mediante `common/shutdown
 
 ### 5.1. Validación funcional contra el notebook de referencia
 
-<!-- TODO 5.1: mencionar las diferencias Go/Python que el notebook compensa: `İ` (I turca con punto) y `Σ` final del griego; ver README, sección del tokenizer. -->
+<!-- TODO 5.1: mencionar las diferencias que el notebook compensa: Go/Python con `İ` (I turca con punto) y `Σ` final del griego (ver README, sección del tokenizer), y el desempate del top 20 de Q4: el notebook original desempata por orden de aparición y el adaptado por palabra ascendente. -->
 
 Validamos cada corrida de forma automatizada con `scripts/comparar.py` contra el notebook de referencia de la cátedra (`scripts/analisis_cliente.ipynb`, ejecutado con `scripts/notebook.sh`). El comparador verifica coincidencia exacta en Q1, Q3 y Q5 (como conjuntos de filas sin depender del orden), el Top 20 y criterio de desempate en Q4, y que todas las filas de Q2 pertenezcan a la selección esperada sin duplicados.
 
