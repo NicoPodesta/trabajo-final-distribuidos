@@ -401,9 +401,44 @@ Q5 compara dos grupos de artículos que llegan por caminos separados: los de has
 
 ---
 
-## 4. Persistencia, recuperación y monitoreo
+## 4. Tolerancia a fallas
 
-### 4.1. Cierre de consultas por `batch_id` y deduplicación
+### 4.1. Qué fallas se contemplan
+
+Un contenedor puede caer en cualquier punto de su ejecución, sin apagado ordenado. `docker kill` envía `SIGKILL`, que equivale a un corte de luz del proceso: no se vacían los buffers y una escritura en curso queda a medias. El contenedor reinicia con el disco que tenía.
+
+**Qué se contempla**
+
+* **Caída de cualquier contenedor propio:** un Q4 Word Counter muere a mitad de un batch, o un Gateway muere con sesiones abiertas.
+* **Caídas superpuestas:** un contenedor puede estar caído mientras otro se recupera, y el mismo contenedor puede volver a caer mientras recupera su estado.
+* **Caída del cliente o del Gateway:** la consulta no se retoma. Vuelve a empezar como una consulta nueva y el sistema libera lo que dejó la anterior. Al Gateway lo reinicia su monitor. Al cliente no lo reinicia ningún monitor: se supone que quien lo lanzó lo levanta de nuevo.
+* **Caída de un monitor, incluido el líder:** se elige otro líder con Bully (4.4).
+* **Mensajes repetidos:** RabbitMQ reentrega todo lo que no tuvo `ACK` si el proceso cae antes de confirmarlo.
+* **Mensajes inválidos:** uno mal formado no debe tumbar a la réplica ni reintentarse para siempre.
+* **Conexión cortada con RabbitMQ o con el otro extremo de un socket:** el proceso termina y se reinicia (4.3).
+
+**Qué suponemos**
+
+* **RabbitMQ no cae.** Lo establece el enunciado. Por eso las colas no son durables y los monitores no lo vigilan.
+* **No caen los tres monitores a la vez.** La cátedra lo permite. Si cayeran, nadie reiniciaría nada.
+* **Wikimedia puede fallar.** El Image Fetcher reintenta y, si no lo logra, degrada a "sin imagen". No se considera una falla del sistema.
+
+### 4.2. Qué pasa si cae cada componente
+
+Un monitor reinicia a todos los contenedores del sistema salvo al cliente (4.3). Esta tabla resume qué se pierde con cada caída y qué mecanismo lo resuelve. Cada mecanismo se explica en las secciones siguientes.
+
+| Componente | Qué se pierde | Cómo se recupera |
+|---|---|---|
+| **Cliente** | La consulta en curso | La rehace desde cero con una sesión nueva. El sistema libera lo que esa consulta había ocupado (4.10) |
+| **Load Balancer** | Nada, no tiene estado | El cliente prueba con otro Load Balancer (4.10) |
+| **Gateway** | Las conexiones de sus clientes y sus sesiones | Las sesiones abiertas quedan registradas en un WAL. Al reiniciar se liberan, y los clientes rehacen la consulta (4.9, 4.10) |
+| **Q1 Filter, Q2 Filter y Tokenizer** | Nada, no tienen estado | El mensaje que estaba en proceso vuelve a la cola y lo reprocesa otra réplica. Los duplicados se descartan (4.5, 4.8) |
+| **Etapas con estado:** Image Fetcher, Q3 Vocabulary Join, Q4 Word Counter, Q4 Top 20 Merger, Q5 Avg Partial, Q5 Avg Aggregator y Q5 Filter | El estado en memoria | Se reconstruye desde el WAL y se completa lo que faltaba emitir (4.7) |
+| **Monitor** | La detección de caídas, si era el líder | Los demás monitores eligen un líder nuevo (4.4) |
+
+<!-- TODO: lo que sigue es texto viejo, se reordena en 4.3 a 4.11 según el esqueleto (detección y reinicio; Bully; identidad del batch y deduplicación; cierre por identidad; WAL y snapshot; confirms y ACK al final; ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: deadlock sin error en detección y reinicio; panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
+
+### Pendiente A. Cierre de consultas por `batch_id` y deduplicación
 
 <!-- TODO: reescribir como fichas de mecanismo (cierre por identidad; identidad del batch y deduplicación). -->
 
@@ -424,7 +459,7 @@ En lugar de coordinar el cierre con barreras entre réplicas de una misma etapa,
 
 <!-- NOTAS desde Q5, para la sección 4: Q5 Avg Partial: WAL por cliente con cada batch recibido tal cual y snapshot cada 100 registros (suma, cantidad, marca de agua y total); tombstones, cola de control, confirms y `EMITIDO`; un batch reentregado cae en el mismo partial y se descarta por la marca de agua. Q5 Avg Aggregator: WAL con el parcial de cada shard y `EMITIDO`; tombstones y cola de control; el promedio se publica a colas con nombre (`q5_average_<i>`) declaradas por el propio Aggregator, así que no se pierde si un filter está caído. Q5 Filter: WAL por cliente con los artículos retenidos (`kindArticles`), el promedio (`kindAverage`) y `kindDrained`; al recuperar, si había promedio sin `kindDrained` termina el drenado (puede republicar: at-least-once, el Gateway descarta los batches repetidos); tras el promedio publica directo y sin WAL; tombstones, cola de control y confirms. Si un contador de promedio llega repetido al filter, es inocuo. -->
 
-### 4.2. Persistencia de estado y control de duplicados (WAL)
+### Pendiente B. Persistencia de estado y control de duplicados (WAL)
 
 Los workers stateless (`tokenizer`, `q1_filter`, `q2_filter`) pueden caerse y reiniciarse en cualquier momento: como hacen `ack()` en RabbitMQ **después** de recibir el *publisher confirm* de todas sus salidas, cualquier mensaje vuelve a la cola y lo procesa otra réplica. Si llegaron a publicar algo antes de caer y se reenvía el mismo `batch_id`, el receptor siguiente lo deduplica.
 
@@ -436,14 +471,14 @@ En los workers con estado acumulado entre batches (`q3_vocabulary_join`, `q4_wor
   * Una vez confirmada la publicación, `walstage` graba la marca **`kindEmitted`** en el WAL, agrega el tombstone y elimina el WAL del cliente. Así, si el proceso muere justo después de emitir y antes de borrar el archivo o hacer `ack()`, al reiniciar ve `result.emitted == true` y no vuelve a emitir duplicados, completando solo la limpieza.
   * Aplicamos el mismo patrón en las etapas con WAL específico: `q3_vocabulary_join` usa un WAL incremental con `kindQ3Input`, `kindQ3ResultConfirmed` y `kindQ3EOFConfirmed` (reenviando al recuperar solo los resultados no confirmados y el EOF si faltaba); `q5_filter` registra `kindArticles`, `kindAverage` y, tras confirmar los batches retenidos, escribe **`kindDrained`**; y `q2_image_fetcher` persiste en un WAL cada descarga ya publicada y confirmada junto con los archivos cacheados en disco.
 
-### 4.3. Liberación de recursos: canal `COMPLETE` / `ABORT` y `tombstones`
+### Pendiente C. Liberación de recursos: canal `COMPLETE` / `ABORT` y `tombstones`
 
 Para evitar que queden archivos o estructuras en RAM cuando una consulta termina o cuando un cliente se desconecta a mitad de camino, combinamos dos mecanismos:
 
 1. **Exchange fanout de control (`common/control`):** cuando una sesión del Gateway finaliza (ya sea por completar las cinco consultas o por corte/reinicio), el Gateway publica `COMPLETE` o `ABORT` con el `clientID` en un exchange fanout con *publisher confirms*. Cada réplica de cada filtro y worker stateful tiene su propia cola con nombre bindeada a ese exchange (predeclarada desde el Gateway para que no se pierdan avisos si una réplica estaba reiniciando), garantizando que el aviso llegue a **todas** las réplicas.
 2. **Tombstone persistentes (`common/tombstone`):** al recibir `COMPLETE` o `ABORT` (o al emitir su salida final), cada worker persiste el `clientID` en `tombstones.log` (con `fsync`), libera la memoria de ese cliente y borra el directorio de su WAL en disco (en `q2_image_fetcher`, además, cancela descargas HTTP en curso y limpia la caché de esa sesión). Si luego arriba un mensaje rezagado o reentregado de ese `clientID` desde RabbitMQ, la tombstone hace que se descarte inmediatamente sin recrear estado ni WAL. Las tombstones expiran por TTL (`TOMBSTONE_TTL=1h`) y se compactan automáticamente para acotar el tamaño del archivo.
 
-### 4.4. Detección de fallas, algoritmo Bully y reinicio automático
+### Pendiente D. Detección de fallas, algoritmo Bully y reinicio automático
 
 Para detectar y reiniciar procesos caídos, desplegamos un grupo de monitores:
 
@@ -452,7 +487,7 @@ Para detectar y reiniciar procesos caídos, desplegamos un grupo de monitores:
 * **Consenso de líder propio (Bully sobre TCP):** para evitar que varios monitores reinicien simultáneamente al mismo nodo, los monitores ejecutan **Bully** (`golang/src/monitor/monitor/bully.go`) sobre conexiones TCP cortas con un protocolo binario de 8 bytes (`[uint32 msgType][uint32 fromID]`: `ELECTION`, `OK`, `COORDINATOR` y `HEARTBEAT`). Siempre lidera el monitor vivo con mayor `MONITOR_ID`, gestionado con una máquina de estados de timer único (`stateFollower`, `stateWaitingOK`, `stateWaitingCoordinator`, `stateLeader`) que ignora mensajes de coordinadores con ID menor al líder vigente para evitar oscilaciones al arrancar. Solo el líder activo enciende su `HealthChecker` (`OnBecomeLeader` / `OnStepDown`).
 * **Monitoreo mutuo y Docker-in-Docker acotado:** el líder incorpora automáticamente a sus monitores pares (`PEERS`) como objetivos del `HealthChecker`, de forma que si cae un monitor (incluso el líder anterior), el nuevo líder lo reinicia y al volver se reincorpora a la elección. Cuando un servicio acumula `MAX_MISSED_PINGS = 5` fallos consecutivos (1 ping/s, timeout `500 ms`), `DockerRestarter` envía un único HTTP `POST /containers/<nombre>/restart?t=1` por `/var/run/docker.sock`, respetando un *cooldown* de `8 s` por contenedor y una ventana de gracia de `5 s` al asumir liderazgo. En ningún momento se consulta Docker para decidir si un proceso está vivo.
 
-### 4.5. Apagado ordenado (`Graceful Shutdown`)
+### Pendiente E. Apagado ordenado (`Graceful Shutdown`)
 
 Todos los procesos en Go capturan `SIGTERM` y `SIGINT` mediante `common/shutdown`. Al recibir la señal cancelan el contexto raíz, detienen el consumo de nuevos mensajes en RabbitMQ (`StopConsuming()`) o nuevas conexiones TCP, dejan finalizar los mensajes en curso (o los liberan para que RabbitMQ los reencole) y cierran ordenadamente canales, sockets, archivos WAL, lápidas y temporales en disco.
 
