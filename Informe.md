@@ -125,25 +125,120 @@ Cada componente es un ejecutable propio bajo `golang/src/`. Lo que comparten est
 
 ### 3.1. Comunicación entre componentes
 
-* **Hacia afuera (cliente, load balancer, gateway):** TCP con un protocolo binario propio. Cada mensaje empieza con su tipo (`uint32`) y sigue con sus campos serializados a mano. `safeio` garantiza que cada lectura o escritura se complete entera aunque el socket entregue o acepte datos parciales.
-* **Hacia adentro (entre etapas):** JSON sobre RabbitMQ. Permite leer los mensajes directamente en la cola, y los registros del WAL, que guardan el mensaje tal como llegó.
-* **Costo:** JSON ocupa más y cuesta más de serializar que el binario.
+Hay un protocolo externo, entre el usuario y el gateway, y varios internos, entre los procesos del sistema.
 
-### 3.2. Ingreso, balanceo y manejo de sesiones
+**Protocolo externo (cliente, load balancer, gateway)**
 
-Antes de enviar datos, el cliente consulta la lista de `Load Balancers` configurados en `LOAD_BALANCERS`, recibe la dirección de un `Gateway` asignado por *round-robin* y abre una conexión TCP directa con ese Gateway. A partir de ese punto, todo el tráfico circula por ese socket. Replicamos el `Load Balancer` (`load_balancer_0..N`, también monitoreados por healthcheck) para evitar un punto único de falla: si uno no responde, el cliente rota automáticamente al siguiente, duplicando el tiempo de espera antes de volver a intentar, hasta un tope máximo. Ante una falla corta se recupera rápido, y si el sistema está reiniciando contenedores, no lo bombardea con reintentos.
+TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. Un `string` o una secuencia de bytes va como su largo (`uint32`) seguido de los bytes. Cada mensaje empieza con su tipo (`uint32`). `safeio` garantiza que cada lectura o escritura se complete entera aunque el socket entregue o acepte datos parciales.
+
+| Mensaje | Tipo | Contenido |
+|---|---|---|
+| `ArticleBatch` | 1 | La cantidad de artículos y, de cada uno: `language`, `name`, `url`, `date_modified`, `image`, `sections` (cantidad y lista) y `abstract` |
+| `Ack` | 2 | Solo el tipo |
+| `EndOfRecords` | 3 | Solo el tipo |
+| `GatewayAssignment` | 4 | `host:port` del gateway |
+| `Q1Result` | 5 | `url`, `date_modified` |
+| `Q2Result` | 6 | `name`, `url`, `image` (bytes), `request_id`, `error_kind` |
+| `Q3Result` | 7 | `word` |
+| `Q4Result` | 8 | `word`, `count` |
+| `Q5Result` | 9 | `url`, `word_count` |
+| `Q2ImageChunk` | 10 | `image_id`, `seq` (número de fragmento, desde 0), `last` (1 en el último) y los bytes. El fragmento 0 además lleva `name` y `url` |
+
+**Protocolos internos**
+
+*Entre etapas (RabbitMQ, JSON).* Todos los mensajes comparten un encabezado con `type` (1 datos, 2 EOF, 3 fragmento de imagen, 4 manifiesto) y `client_id`. El JSON permite leer los mensajes directamente en la cola, y los registros del WAL, que guardan el mensaje tal como llegó. El costo es que ocupa más y cuesta más de serializar que el binario.
+
+| Mensaje | Dónde viaja | Contenido |
+|---|---|---|
+| Datos | Colas de entrada de cada etapa | `batch_id` y `records` |
+| EOF | Las mismas colas | `total_batches`, el total `T` de batches del cliente |
+| Resultado | `results_<gatewayID>` | `query_id` (1 a 5), `batch_id`, `records`, y `filter_id` o `join_id` cuando cierra cada réplica |
+| Fragmento de imagen | `results_<gatewayID>` | El fragmento de una imagen de Q2 (`image_id`, `seq`, `last`, bytes) |
+| Manifiesto | `results_<gatewayID>` | `batch_id` y `request_ids`: las imágenes que corresponden a ese batch |
+| Pedido de descarga | `image_downloads_<i>` | `request` con `request_id`, `name`, `url` e `image_ref` |
+| Promedio | Exchange `q5_average` | Un solo valor, el promedio del cliente |
+| Control | Exchange `control` | Texto plano, no JSON: `ABORT <clientID>` o `COMPLETE <clientID>` |
+
+*Monitoreo.* Los procesos responden pings por UDP: `PING:<nonce>` y la respuesta `PONG:<nonce>`. Entre los monitores, el algoritmo Bully usa TCP con un mensaje binario de 8 bytes (`tipo` y `id` del emisor, ambos `uint32`): `ELECTION` (1), `OK` (2), `COORDINATOR` (3) y `HEARTBEAT` (4). Ambos se explican en la sección 4.
+
+### 3.2. Ingreso: cliente, load balancer y gateway
 
 ![Diagrama de robustez del ingreso](Diagramas/Robustez/Diagrama-robustez-ingreso.png)
 *Figura 5 — Robustez del ingreso de clientes y ciclo de vida de la sesión (fuente en [Diagrama-robustez-ingreso.mmd](Diagramas/Robustez/Diagrama-robustez-ingreso.mmd)).*
 
-Dentro de cada Gateway, una goroutine lee los batches del cliente, los publica en RabbitMQ con *publisher confirms* y devuelve un `ACK` por TCP recién cuando el broker confirmó la publicación. En paralelo, el `Collector` consume `results_<gatewayID>` y deriva cada mensaje a la goroutine emisora (`runSender`) de la sesión correspondiente, evitando que un cliente lento bloquee la cola compartida del Gateway. Cada resultado entregado requiere un `ACK` de aplicación por TCP, asegurando que el cliente lo escribió en disco antes de que el Gateway confirme el mensaje en RabbitMQ. Cuando el cliente termina de enviar artículos manda `EndOfRecords`, pero la conexión sigue abierta hasta que las cinco consultas cierran y el Gateway le envía el `EndOfRecords` de salida.
+**Cliente**
 
-Como decisión de diseño, si un cliente se desconecta o se cae el Gateway al que estaba conectado, no intentamos retomar la sesión a mitad de camino: el cliente vuelve a iniciar la consulta desde cero con una sesión nueva, y el sistema descarta la sesión anterior. Para garantizar entrega **exactly-once** al usuario y no dejar datos huérfanos en los workers, nos apoyamos en dos mecanismos:
+* **Qué hace:** lee los Parquet de `INPUT_DIR` en batches de 100 artículos, los envía al gateway y escribe en `OUTPUT_DIR` un CSV por consulta y las imágenes de Q2.
+* **Mensajes:** envía `ArticleBatch`, `EndOfRecords` y `Ack`. Recibe los resultados de las cinco consultas (`Q1Result` a `Q5Result`, y `Q2ImageChunk` para las imágenes), `Ack` y el `EndOfRecords` final.
+* **Termina cuando:** recibe el `EndOfRecords` de salida y las imágenes de Q2 están completas.
+* **Decisiones:**
+  * Envía y recibe a la vez, con dos goroutines, porque los primeros resultados llegan mientras todavía se están mandando batches.
+  * Hay un solo batch en vuelo: espera el `Ack` del gateway antes de enviar el siguiente.
 
-* **Escritura de resultados y reintento en el cliente:** cada intento escribe todos los CSV e imágenes dentro de un subdirectorio temporal (`.tmp-attempt-<id>`). Si la conexión se corta o el cliente se reinicia, descarta el intento incompleto (y al arrancar siempre limpia directorios temporales huérfanos con `CleanupStaleAttempts`), vuelve a pedir un Gateway al Load Balancer y reintenta con una nueva sesión. Recién cuando recibe el `EndOfRecords` final y verifica que todas las imágenes de Q2 están completas, guarda los archivos definitivos.
-* **Registro de sesiones abiertas en el Gateway (`open_sessions`):** cada Gateway persiste en un WAL local cada apertura (`kindSessionOpened`) y cierre (`kindSessionClosed`) de sesión. Si un Gateway se cae con clientes conectados, al reiniciarse lee ese archivo y publica automáticamente `ABORT` para todas las sesiones que habían quedado abiertas, disparando la limpieza de los datos huérfanos en todos los workers.
+**Load balancer**
 
-### 3.3. Cierre de consultas por `batch_id` y deduplicación
+* **Qué hace:** responde a cada conexión con la dirección de un gateway (`GatewayAssignment`) y la cierra. No interviene después: los datos van directo del cliente al gateway.
+* **Replicación:** se puede replicar. El cliente tiene la lista de load balancers y consulta a uno por vez, rotando; como cualquiera responde igual, no necesitan coordinarse.
+* **Estado:** un contador con el próximo gateway a asignar.
+* **Decisiones:** reparto *round-robin*: el balanceador asigna los gateways en orden circular. Cada load balancer arranca el contador en una posición distinta, según su id, para que no asignen todos el mismo gateway primero.
+
+**Gateway**
+
+* **Qué hace:** recibe los batches por TCP, los publica en las tres colas de entrada y devuelve al cliente los resultados que llegan por `results_<gatewayID>`. Decide cuándo termina la sesión.
+* **Mensajes:** por TCP, los mismos del cliente en sentido inverso (ver 3.1). Por RabbitMQ publica en `article_dates`, `article_sections` y `abstracts`, colas compartidas por todos los gateways, y consume `results_<gatewayID>`. Hay una cola de resultados por gateway, porque cada resultado tiene que llegar al gateway que tiene abierto el socket del cliente. El `clientID` es `<gatewayID>_<uuid>`: las etapas toman lo que va antes del último `_` para elegir la cola.
+* **Replicación:** se puede replicar. Cada cliente queda atendido por un solo gateway durante toda su sesión.
+* **Estado:** una sesión en memoria por cliente, con lo que le falta cerrar a cada consulta.
+* **Termina cuando:** las cinco consultas cerraron; recién entonces envía el `EndOfRecords` de salida. Cada consulta cierra a su manera:
+  * Q1 y Q5: llegaron los `T` batches.
+  * Q2: llegó, de cada batch, el manifiesto con las imágenes pedidas y todas esas imágenes, o el aviso de que no se pudo descargar.
+  * Q3: llegó el EOF de cada uno de los `K` joins.
+  * Q4: llegó el EOF del merger.
+* **Decisiones:**
+  * **Numeración sin saltos:** el `batch_id` se asigna solo a los batches con artículos, así los números van de 1 a `T` sin huecos y `T` es el total real. Un batch vacío solo recibe el `Ack`.
+  * **El gateway conoce `T`:** cuando el cliente envía `EndOfRecords`, el gateway publica en `abstracts` un EOF con `T` y lo registra para cerrar Q1, Q2 y Q5 por su cuenta, sin esperar un EOF de esas consultas.
+  * **Un envío por sesión:** cada sesión tiene su propia goroutine de envío, así un cliente lento no frena la lectura de resultados de los demás.
+  * **Un resultado a la vez:** el gateway envía cada resultado y espera el `Ack` del cliente antes del siguiente. Un mensaje de resultados se confirma a RabbitMQ recién cuando el cliente confirmó todos sus registros, así que lo que el cliente no recibió no se borra de la cola.
+
+### 3.3. Procesamiento: visión general y tokenizer
+
+![Diagrama de robustez general](Diagramas/Robustez/Diagrama-robustez-general.png)
+*Figura 6 — Vista general de robustez del pipeline completo (fuente en [Diagrama-robustez-general.mmd](Diagramas/Robustez/Diagrama-robustez-general.mmd)).*
+
+<!-- TODO figura 6: actualizar (dice "EOF tras cierre coordinado" y "EOF tras T Tokenizers", y muestra el spool "filter_<id>/<client_id>.json" del filter de Q5, que ahora es un WAL). -->
+
+Q1 y Q2 consumen directamente las colas de entrada del gateway. Q3, Q4 y Q5 pasan antes por el tokenizer, que prepara sus datos.
+
+**Tokenizer**
+
+* **Qué hace:** normaliza el abstract de cada artículo y, por cada batch, publica las cuatro salidas que alimentan Q3, Q4 y Q5.
+* **Normalización:** pasa el texto a minúsculas, extrae las palabras (secuencias de letras, dígitos y `_`) y descarta las stopwords (las listas de NLTK en inglés y francés, las mismas del notebook de referencia) y los tokens formados solo por dígitos.
+* **Mensajes:** consume `abstracts`. Por cada batch publica en `vocabulary_<i>`, `word_counts_<i>`, `historical_counts_<r>` y `recent_articles` (contenido en 2.2). Al recibir el EOF con `T`, lo reenvía a esas mismas colas.
+* **Replicación:** se puede replicar. Las réplicas compiten por la cola `abstracts`.
+* **Estado:** ninguno. Cualquier réplica puede procesar cualquier batch.
+* **Decisiones:**
+  * **Un mensaje por batch y por destino, aunque vaya vacío.** Así cada consumidor ve todos los números de 1 a `T` y sabe cuándo cerró.
+  * **El reparto depende de lo que cada consumidor necesita.** Las palabras (Q3 y Q4) se reparten por `fnv32a(word) % K`, para que todas las apariciones de una palabra lleguen al mismo shard: las de inglés y francés se cruzan en un mismo join, y cada counter cuenta una parte disjunta. Los conteos de Q5 se reparten por `batch_id mod R`, para que un batch reentregado caiga siempre en el mismo partial y se pueda descartar como repetido.
+  * **Los abstracts vacíos no cuentan para Q5.** Un abstract no vacío que queda sin palabras sí cuenta, con 0.
+
+**Ejemplo.** Un batch con dos artículos:
+
+| Artículo | Idioma | Año | Abstract |
+|---|---|---|---|
+| A | `en` | 2019 | `The cat sat on the mat. The cat 2019` |
+| B | `fr` | 2022 | `Le chat dort sur le tapis` |
+
+Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en `chat dort tapis` (3). El batch produce:
+
+| Salida | Contenido |
+|---|---|
+| `vocabulary` | `(cat,en)`, `(sat,en)`, `(mat,en)`, `(chat,fr)`, `(dort,fr)`, `(tapis,fr)` |
+| `word_counts` | `cat 1`, `sat 1`, `mat 1`, `chat 1`, `dort 1`, `tapis 1`. `cat` vale 1 aunque aparezca dos veces: cuenta abstracts, no apariciones |
+| `historical_counts` | `[4]` (artículo A, hasta 2020) |
+| `recent_articles` | `(urlB, 3)` (artículo B, desde 2021) |
+
+### 3.4. Cierre de consultas por `batch_id` y deduplicación
+
+<!-- TODO: pasa a la sección 4 como mecanismo (cierre por identidad e identidad del batch). -->
 
 En lugar de coordinar el cierre con barreras entre réplicas de una misma etapa, aprovechamos el mismo id correlativo (`batch_id` `1..T`) que usamos para deduplicar:
 
@@ -152,10 +247,9 @@ En lugar de coordinar el cierre con barreras entre réplicas de una misma etapa,
 * Quien cierra la consulta o partición (el Gateway o un worker stateful) solo necesita conocer `T` y llevar registro de los `batch_id`s procesados (mediante `batchTracker` o `common/watermark`). En cuanto completó todos los `1..T`, cierra sin importar si el EOF arribó antes que un batch retrasado ni si algún batch llegó repetido.
 * Gracias a esto, las réplicas de una misma etapa stateless no necesitan coordinarse entre sí para cerrar: cuando una réplica de `tokenizer` recibe `AbstractsEOF(total_batches)` de la cola `abstracts`, reenvía ese EOF con `total_batches` a todos los shards de Q3, Q4 y Q5 (esperando *publisher confirms* antes de hacer `ack`). Si otro `tokenizer` todavía tiene un batch en proceso de envío, los shards igual esperan a completar `1..T` antes de cerrar.
 
-### 3.4. Recorrido consulta por consulta
+### 3.5. Recorrido consulta por consulta
 
-![Diagrama de robustez general](Diagramas/Robustez/Diagrama-robustez-general.png)
-*Figura 6 — Vista general de robustez del pipeline completo (fuente en [Diagrama-robustez-general.mmd](Diagramas/Robustez/Diagrama-robustez-general.mmd)).*
+<!-- TODO: se reemplaza por una ficha por consulta (3.5 a 3.9), cada una con sus figuras. -->
 
 #### Q1 — Artículos históricos en inglés
 
@@ -256,6 +350,8 @@ Todos los procesos en Go capturan `SIGTERM` y `SIGINT` mediante `common/shutdown
 ## 5. Validación, pruebas de caos y comparación de performance
 
 ### 5.1. Validación funcional contra el notebook de referencia
+
+<!-- TODO 5.1: mencionar las diferencias Go/Python que el notebook compensa: `İ` (I turca con punto) y `Σ` final del griego; ver README, sección del tokenizer. -->
 
 Validamos cada corrida de forma automatizada con `scripts/comparar.py` contra el notebook de referencia de la cátedra (`scripts/analisis_cliente.ipynb`, ejecutado con `scripts/notebook.sh`). El comparador verifica coincidencia exacta en Q1, Q3 y Q5 (como conjuntos de filas sin depender del orden), el Top 20 y criterio de desempate en Q4, y que todas las filas de Q2 pertenezcan a la selección esperada sin duplicados.
 
