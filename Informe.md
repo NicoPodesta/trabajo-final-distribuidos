@@ -577,11 +577,10 @@ Cuando una consulta termina o se abandona, cada etapa tiene que liberar lo que g
     Si algún paso falla, la réplica se marca con error y se reinicia (4.3). Como no hubo `ACK`, RabbitMQ reentrega el aviso, y repetir los pasos no tiene efecto adicional.
   * **Tombstone:** una marca persistente que dice "este cliente ya terminó". Antes de procesar un mensaje, cada etapa busca el `clientID` entre sus tombstones: si está, lo descarta sin crear estado. Una etapa que cierra una consulta por sí misma, al emitir su resultado, también escribe el tombstone.
   * **TTL:** el `clientID` es único por sesión (`<gatewayID>_<uuid>`) y no se reutiliza, así que el tombstone solo tiene que cubrir el tiempo durante el cual todavía puede llegar un mensaje atrasado o reentregado de esa sesión. Cada tombstone guarda el momento en que se creó, y pasado el TTL se considera inexistente.
-  * **Borrado:** cuando la etapa arranca, reescribe sus tombstones conservando solo los vigentes. Escribe la versión nueva aparte y la reemplaza de una sola vez, de modo que una caída en el medio deja la versión anterior intacta.
+  * **Borrado:** cada vez que agrega un tombstone, la etapa descarta los vencidos y, si había alguno, reescribe el archivo con los vigentes. También lo hace al arrancar. El archivo solo crece cuando termina un cliente, así que su tamaño queda acotado a los clientes de la última hora. La versión nueva se escribe aparte y reemplaza a la anterior de una sola vez, de modo que una caída en el medio deja la anterior intacta.
   * Si el Gateway cae antes de avisar, al reiniciar publica `ABORT` de las sesiones que dejó abiertas (4.9).
 * **Configuración:** `TOMBSTONE_TTL` (1 h), en cada etapa.
 * **Límites:**
-  * Los tombstones vencidos solo se eliminan del archivo cuando la etapa se reinicia. Hasta entonces siguen ahí, ocupando unos pocos bytes por cliente, y se ignoran.
   * El TTL supone que pasada una hora ya no queda en RabbitMQ ningún mensaje de ese cliente. Si llegara uno, recrearía su estado y no habría quien lo libere.
 * **Implementación:**
   * `common/control`: declaración de las colas y listener de los avisos.

@@ -16,6 +16,7 @@ const kindClient byte = 1
 
 type Set struct {
 	mu      sync.Mutex
+	path    string
 	ttl     time.Duration
 	log     *wal.Log
 	clients map[string]time.Time
@@ -44,10 +45,10 @@ func Open(path string, ttl time.Duration) (*Set, error) {
 		return nil, err
 	}
 
-	set := &Set{ttl: ttl, log: log, clients: clients}
+	set := &Set{path: path, ttl: ttl, log: log, clients: clients}
 	expired := set.dropExpired(time.Now())
 	if expired > 0 || records > len(clients) {
-		if err := set.compact(path, tmpPath); err != nil {
+		if err := set.compact(); err != nil {
 			_ = log.Close()
 			return nil, err
 		}
@@ -67,7 +68,8 @@ func (set *Set) dropExpired(now time.Time) int {
 	return expired
 }
 
-func (set *Set) compact(path, tmpPath string) error {
+func (set *Set) compact() error {
+	path, tmpPath := set.path, set.path+".tmp"
 	tmp, err := wal.OpenFile(tmpPath, nil)
 	if err != nil {
 		return err
@@ -120,6 +122,15 @@ func (set *Set) Add(clientID string) error {
 		return err
 	}
 	set.clients[clientID] = now
+
+	expired := set.dropExpired(now)
+	if expired == 0 {
+		return nil
+	}
+	if err := set.compact(); err != nil {
+		return err
+	}
+	slog.Info("Compacted tombstones", "path", set.path, "kept", len(set.clients), "expired", expired)
 	return nil
 }
 
