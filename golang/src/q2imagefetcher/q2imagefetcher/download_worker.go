@@ -35,17 +35,10 @@ func (f *Fetcher) downloadImages(ctx context.Context, cancel context.CancelCause
 			continue
 		}
 		var image *DownloadedImage
-		imageRef := job.request.ImageRef
-		var err error
-		if f.enterprise != nil {
-			imageRef, err = f.enterprise.ResolveImageURL(jobCtx, job.request)
-		}
-		if err == nil {
-			err = waitForStart(jobCtx)
-		}
+		err := waitForStart(jobCtx)
 		if err == nil {
 			slog.Debug("Starting Q2 image download", "clientID", job.clientID, "imageID", job.imageID)
-			image, err = DownloadImage(jobCtx, f.imagesDir, job.clientID, job.imageID, imageRef, waitForStart)
+			image, err = DownloadImage(jobCtx, f.imagesDir, job.clientID, job.imageID, job.request.ImageRef, waitForStart)
 		}
 		clientFinished := isClientFinishedCancellation(jobCtx, err)
 		if err != nil && !clientFinished && (ctx.Err() != nil || !isImageSourceError(err)) {
