@@ -32,8 +32,6 @@ type FetcherConfig struct {
 	FetcherID          int
 	FetcherAmount      int
 	TombstoneTTL       time.Duration
-	EnterpriseEnabled  bool
-	EnterpriseToken    string
 }
 
 type Fetcher struct {
@@ -51,7 +49,6 @@ type Fetcher struct {
 	chunkSize          int
 	maxPendingRequests int
 	downloadWorkers    int
-	enterprise         *enterpriseImageResolver
 	markError          func(error)
 }
 
@@ -78,13 +75,6 @@ func NewFetcher(config FetcherConfig, markError func(error)) (*Fetcher, error) {
 	}
 	if strings.TrimSpace(config.DataDir) == "" {
 		return nil, fmt.Errorf("DATA_DIR must not be empty")
-	}
-	var enterprise *enterpriseImageResolver
-	if config.EnterpriseEnabled {
-		if strings.TrimSpace(config.EnterpriseToken) == "" {
-			return nil, fmt.Errorf("Wikimedia Enterprise token must not be empty")
-		}
-		enterprise = newEnterpriseImageResolver(config.EnterpriseToken)
 	}
 	imagesDir := filepath.Join(config.DataDir, "images")
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
@@ -137,7 +127,6 @@ func NewFetcher(config FetcherConfig, markError func(error)) (*Fetcher, error) {
 		chunkSize:          config.ChunkSize,
 		maxPendingRequests: config.MaxPendingRequests,
 		downloadWorkers:    config.DownloadWorkers,
-		enterprise:         enterprise,
 		markError:          markError,
 	}, nil
 }

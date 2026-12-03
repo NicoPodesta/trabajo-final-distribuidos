@@ -333,7 +333,7 @@ YAML
     stateful_worker "q2_filter_${id}" q2filter "Q2_FILTER_ID=${id}" 'Q2_PREFETCH=${Q2_PREFETCH:-4}' "Q2_FETCHER_AMOUNT=${q2_fetcher_count}" "HEALTH_PORT=9090"
   done
   for id in $(seq 0 $((q2_fetcher_count - 1))); do
-    worker "q2_image_fetcher_${id}" q2imagefetcher "DATA_DIR=/data" "TOMBSTONE_TTL=1h" CHUNK_SIZE=65536 'Q2_MAX_PENDING_REQUESTS=${Q2_MAX_PENDING_REQUESTS:-4}' 'Q2_DOWNLOAD_WORKERS=${Q2_DOWNLOAD_WORKERS:-1}' 'WIKIMEDIA_ENTERPRISE_ENABLED=${WIKIMEDIA_ENTERPRISE_ENABLED:-false}' 'WIKIMEDIA_ENTERPRISE_ACCESS_TOKEN=${WIKIMEDIA_ENTERPRISE_ACCESS_TOKEN:-}' "Q2_FETCHER_ID=${id}" "Q2_FETCHER_AMOUNT=${q2_fetcher_count}" "HEALTH_PORT=9090"
+    worker "q2_image_fetcher_${id}" q2imagefetcher "DATA_DIR=/data" "TOMBSTONE_TTL=1h" CHUNK_SIZE=65536 'Q2_MAX_PENDING_REQUESTS=${Q2_MAX_PENDING_REQUESTS:-4}' 'Q2_DOWNLOAD_WORKERS=${Q2_DOWNLOAD_WORKERS:-1}' "Q2_FETCHER_ID=${id}" "Q2_FETCHER_AMOUNT=${q2_fetcher_count}" "HEALTH_PORT=9090"
   done
 
   for id in $(seq 0 $((tokenizer_count - 1))); do

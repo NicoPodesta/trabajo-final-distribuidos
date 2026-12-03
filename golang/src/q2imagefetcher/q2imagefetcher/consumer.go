@@ -14,9 +14,6 @@ func (f *Fetcher) Run(ctx context.Context) (err error) {
 	defer func() {
 		err = errors.Join(err, f.downloadsQueue.Close(), f.publisher.Close(), f.outputStore.Close(), f.tombstones.Close())
 	}()
-	if f.enterprise != nil {
-		defer f.enterprise.LogStats()
-	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	if err := ctx.Err(); err != nil {
