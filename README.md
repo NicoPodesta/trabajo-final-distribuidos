@@ -86,7 +86,7 @@ make logs
 - El ACK de cada batch se envía después de publicar sus proyecciones en las tres colas.
 - Protocolo interno tipado con enums (`MsgData`, `MsgEOF`, `MsgChunk`): los batches sin coincidencias no se confunden con el fin de transmisión.
 - Cola única por Gateway `results_<gatewayID>`: los mensajes incluyen un header con `type`, `client_id` y `query_id`. Collector los reenvía por el socket de la sesión correspondiente.
-- Las cinco consultas usan `common/resultpublisher` para publicar resultados; Q3 a Q5 también publican EOF, reutilizando conexiones por Gateway.
+- Las cinco consultas usan `common/resultpublisher` para publicar resultados; Q3 y Q4 también publican EOF (Q5 cierra por `batch_id`), reutilizando conexiones por Gateway.
 - Gateway espera el cierre de cada consulta (configurable con `EXPECTED_QUERIES`) antes de enviar el `EndOfRecords` final al cliente y cerrar la sesión. Q1 y Q5 cierran por `batch_id`, Q2 por manifiestos y `request_id`, y Q3 y Q4 por EOF.
 - En Q2 el Gateway espera un manifiesto por cada `batch_id` de 1 a `T` y el resultado terminal de todos los `request_id` declarados. Valida los duplicados y cierra también cuando todos los manifiestos están vacíos.
 
@@ -100,8 +100,8 @@ make logs
 - Para Q3 publica los pares `(word, language)` sin repetirlos dentro del batch, y los reparte entre las colas `vocabulary_<k>` con `fnv32a(palabra) % Q3_JOIN_AMOUNT`.
 - Para Q4 cuenta en cuántos abstracts del batch aparece cada palabra. Cada abstract aporta como máximo 1 por palabra.
 - Para Q5 publica la cantidad de palabras de cada artículo, separando históricos hasta 2020 inclusive y posteriores a 2020. Omite los abstracts vacíos. Por cada batch envía **siempre un mensaje** a `historical_counts` y otro a `recent_articles`, vacío si el batch no tiene históricos o recientes, para que el total de mensajes de cada cola sea el de batches.
-- La coordinación de EOF usa el protocolo de conteo (ver "Coordinación distribuida de EOF"). La réplica que recibe el EOF del Gateway, con `total_batches`, coordina; las demás reportan cuántos batches procesaron y publicaron. Cuando la suma coincide con el total, cada réplica publica sus EOF. Antes de consumir datos espera a que todas las réplicas estén suscriptas a `tokenizer_control`.
-- Hacia `vocabulary_<k>` y `word_counts_<k>` cada réplica publica su propio EOF (llegan tantos como Tokenizers). Hacia `historical_counts` y `recent_articles` publica un solo EOF, el de la réplica coordinadora, con `total_batches`.
+- Cierre por identidad (ver "Cierre por identidad"): la réplica que recibe el EOF del Gateway, con `total_batches`, lo reenvía con ese total a `vocabulary_<k>`, `word_counts_<k>`, `historical_counts_<r>` y `recent_articles`. No coordina con las demás réplicas y no guarda estado, así que cualquier réplica puede caer en cualquier momento.
+- Los batches de `historical_counts` se reparten entre las colas `historical_counts_<r>` por `batch_id`.
 
 ### Q1
 
@@ -173,38 +173,35 @@ make logs
 
 #### Coordinación del EOF
 
-- Los tokenizers coordinan sus batches por conteo. El que recibe el EOF del Gateway reúne los conteos y autoriza el cierre cuando todos reportaron y la suma coincide con el total esperado.
-- Cada tokenizer cuenta un batch después de publicar todas sus salidas. Una vez autorizado el cierre, envía su EOF a **todos los joins**, aunque no les haya enviado palabras.
-- Cada join espera tantos EOFs como tokenizers haya. No necesita otro coordinador: tiene un único consumidor y cada tokenizer publica sus palabras antes de su EOF por la misma cola.
-- Al recibir todos los EOFs, el join publica el suyo y libera el vocabulario del cliente. También cierra si no recibió palabras o no encontró coincidencias.
-- El Gateway espera tantos EOFs de Q3 como joins haya. El cliente recibe el EOF final cuando terminan todas las consultas esperadas.
-- En Q3 los EOFs se cuentan por cantidad, sin identificar al emisor. Este cierre no tolera EOFs duplicados.
+- Cada join cierra un cliente por identidad: el Tokenizer envía a todos los joins un EOF con `total_batches`, y el join termina cuando conoce `T` y vio todos los batches de 1 a `T`. No cuenta EOFs ni necesita coordinador.
+- Cada join tiene un único consumidor, un WAL por cliente, tombstones para los clientes terminados o abortados y healthcheck.
+- Al cerrar, el join publica su resultado con `join_id` y `batch_id`, y su EOF. Si no recibió palabras o no encontró coincidencias, igual publica el EOF.
+- El Gateway espera tantos EOFs de Q3 como joins haya y descarta los resultados repetidos por `join_id` y `batch_id`. El cliente recibe el EOF final cuando terminan todas las consultas esperadas.
 
 ### Q4
 
 - Cuenta en cuántos abstracts aparece cada palabra. Cada abstract aporta como máximo 1 por palabra y los contadores suman los valores preagregados de cada batch.
-- Tokenizer reparte las palabras con `fnv32a(palabra) % K` (K = `Q4_WORD_COUNTER_AMOUNT`) entre las colas `word_counts_<k>`. Publica datos solo en las colas con palabras y envía EOF a todas.
-- Cada WordCounter mantiene sus conteos por cliente en memoria y espera los EOF de los Tokenizers antes de calcular su top 20 parcial. Tiene una cola propia y un solo consumidor, y el EOF viaja por la misma cola que los datos, así que no necesita coordinador: los Tokenizers solo publican sus EOF después de haber publicado todos sus datos.
-- El top se ordena por count descendente y desempata por palabra ascendente. Cada contador publica su top en `partial_top20` y luego un EOF. Si no tiene palabras, publica solamente el EOF.
-- TopMerger espera los EOF de los K contadores, selecciona el top 20 global con el mismo criterio y publica los resultados y el EOF de Q4. Si el top está vacío, publica solamente el EOF.
+- Tokenizer reparte las palabras con `fnv32a(palabra) % K` (K = `Q4_WORD_COUNTER_AMOUNT`) entre las colas `word_counts_<k>`. Publica un mensaje por batch y por cola, vacío si ninguna palabra cae en ese shard, para que cada contador vea todos los batches de 1 a `T`.
+- Cada WordCounter mantiene sus conteos por cliente, descarta los batches repetidos y cierra cuando recibió el EOF con `total_batches` y vio todos los batches de 1 a `T`. Tiene una cola propia y un solo consumidor. Guarda cada batch en un WAL y una foto del estado cada 100 registros.
+- El top se ordena por count descendente y desempata por palabra ascendente. Cada contador publica su top con su id de shard en `partial_top20`.
+- TopMerger guarda un top por shard (uno repetido no cuenta dos veces) y, cuando tiene los de los K contadores, selecciona el top 20 global con el mismo criterio y publica los resultados de Q4 y su EOF. Si el top está vacío, publica solamente el EOF.
 
 ### Q5
 
 - Compara la cantidad de palabras de los artículos posteriores a 2020 con el promedio de los artículos hasta 2020 inclusive, usando el año de modificación en UTC y datos separados por cliente.
 - Cuenta las palabras después del filtrado del Tokenizer, incluyendo las repetidas. Omite los abstracts vacíos. Un abstract no vacío que queda sin palabras después del filtrado cuenta como 0.
-- Avg Partial consume `historical_counts` y acumula suma de palabras y cantidad de artículos. Varias réplicas compiten por la cola. Recibe un único EOF con `total_batches`, coordina el EOF por conteo con las demás réplicas (`q5_avg_partial_control`) y recién entonces publica su parcial y su EOF en `avg_partials`.
-- Avg Aggregator espera los EOF de los parciales y calcula el promedio como entero truncado. Si el cliente no tiene artículos históricos, usa 0. Publica el promedio mediante el exchange `q5_average` hacia los filtros.
-- Q5 Filter consume `recent_articles` y guarda los candidatos hasta recibir el promedio. Los guarda en disco: un archivo por cliente (`<client_id>.jsonl`, una línea por artículo) en `Q5_PENDING_DIR/filter_<id>`, con `Q5_PENDING_DIR` obligatoria. Cuando llega el promedio lee el archivo por tandas de 1000 artículos, publica los que superan el promedio y lo borra. Selecciona los artículos cuya cantidad de palabras es estrictamente mayor al promedio y publica `url` y `word_count`.
-- Las réplicas del Filter compiten por `recent_articles`, así que cada artículo lo recibe una sola réplica, y el promedio llega a todas por una clave de enrutamiento propia (`q5_filter_<id>`). Recibe un único EOF con `total_batches` y coordina el EOF por conteo con las demás réplicas (`q5_filter_control`).
-- Cada réplica publica el EOF de Q5 cuando ya recibió el promedio y la confirmación de la barrera de conteo de los artículos recientes, y libera el estado del cliente. Con varias réplicas el Gateway recibe varios EOF de Q5.
+- Avg Partial consume `historical_counts_<r>`. El Tokenizer reparte los batches entre los partials por `batch_id`, así que cada réplica recibe una secuencia propia de batches y un EOF con `total_batches`. Acumula suma de palabras y cantidad de artículos, descarta los batches repetidos y, cuando vio su secuencia completa, publica su parcial con su id de shard en `avg_partials`.
+- Avg Aggregator guarda un parcial por shard (uno repetido no cuenta dos veces) y, cuando tiene los de todos los partials, calcula el promedio como entero truncado. Si el cliente no tiene artículos históricos, usa 0. Publica el promedio mediante el exchange `q5_average` hacia los filtros, en colas con nombre para no perderlo si un filtro está caído.
+- Q5 Filter consume `recent_articles` y guarda los candidatos hasta recibir el promedio. Los guarda en el WAL del cliente (`DATA_DIR`), junto con el promedio y la marca de que ya publicó los retenidos. Cuando llega el promedio publica los que superan estrictamente el promedio y desde entonces publica cada batch nuevo directo. Si cae, se recupera desde el WAL y completa lo pendiente.
+- Las réplicas del Filter compiten por `recent_articles`, así que cada artículo lo recibe una sola réplica, y el promedio llega a todas por una clave de enrutamiento propia (`q5_filter_<id>`).
+- El Filter publica un resultado por cada batch, con su `batch_id`, vacío si no hay seleccionados. No publica EOF: el Gateway cierra Q5 al ver todos los batches de 1 a `T` y descarta los repetidos.
 
-### Coordinación distribuida de EOF (Cierre por conteo)
+### Cierre por identidad (sin coordinación entre réplicas)
 
-- Lo usan el Tokenizer, el Avg Partial y el Filter de Q5, con `common/eofcoordinator`. Cada réplica cuenta los batches que procesó y publicó. La réplica que recibe el EOF con `total_batches` coordina: pide los conteos, y cuando la suma coincide con el total y reportaron todas, avisa a todas que emitan su EOF. El protocolo no depende del orden de llegada, evitando que un batch que una réplica tenía en procesamiento quede desfasado tras el EOF.
-- El coordinador supone un único EOF con total por cliente. Por eso el Tokenizer publica un solo EOF hacia `historical_counts` y `recent_articles`: si cada réplica del Tokenizer publicara el suyo, varias réplicas del Avg Partial se declararían coordinadoras del mismo cliente y la barrera fallaría.
-- Cada componente espera a que todas sus réplicas estén suscriptas al canal de control antes de consumir datos (`WaitReady`). Un mensaje de control que llega a una réplica que todavía no se suscribió se pierde, y la coordinación no llegaría nunca. Si una réplica no arranca, las demás no procesan.
-- La cantidad de réplicas queda fija durante la ejecución. El estado permanece en memoria. Se cuentan batches procesados, no distintos: una reentrega por una caída no está soportada.
-- Q4 y Q3 no lo necesitan: cada contador de Q4 tiene su cola y un solo consumidor, y cada Join de Q3 tiene su cola y un solo consumidor, así que lo que se publica antes del EOF se procesa antes en ambos.
+- El Gateway numera los batches de la sesión de 1 a `T` y envía un EOF con `total_batches = T`. Ese total viaja con el EOF hasta cada consumidor.
+- Cada consumidor cierra un cliente cuando conoce `T` y vio todos los batches de 1 a `T` (marca de agua más lista de adelantados). No cuenta EOFs ni depende de cuántas réplicas hay arriba. Un batch repetido se descarta, y el EOF puede llegar antes que los datos.
+- El Tokenizer ya no tiene estado ni coordina con sus réplicas: la réplica que recibe el EOF lo reenvía con `T` a `vocabulary_<k>`, `word_counts_<k>`, `historical_counts_<r>` y `recent_articles`. Una réplica caída no deja la cuenta incompleta.
+- Este esquema reemplaza al protocolo de conteo anterior (`common/eofcoordinator`, `tokenizer_control`, `WaitReady`) y a `common/eofcounter`, que se eliminaron.
 
 ## Verificación de resultados
 
