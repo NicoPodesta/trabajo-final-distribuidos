@@ -429,11 +429,11 @@ Un monitor reinicia a todos los contenedores del sistema salvo al cliente (4.3).
 
 | Componente | Qué se pierde | Cómo se recupera |
 |---|---|---|
-| **Cliente** | La consulta en curso | La rehace desde cero con una sesión nueva. El sistema libera lo que esa consulta había ocupado (4.10) |
-| **Load Balancer** | Nada, no tiene estado | El cliente prueba con otro Load Balancer (4.10) |
-| **Gateway** | Las conexiones de sus clientes y sus sesiones | Las sesiones abiertas quedan registradas en un WAL. Al reiniciar se liberan, y los clientes rehacen la consulta (4.9, 4.10) |
-| **Q1 Filter, Q2 Filter y Tokenizer** | Nada, no tienen estado | El mensaje que estaba en proceso vuelve a la cola y lo reprocesa otra réplica. Los duplicados se descartan (4.5, 4.8) |
-| **Etapas con estado:** Image Fetcher, Q3 Vocabulary Join, Q4 Word Counter, Q4 Top 20 Merger, Q5 Avg Partial, Q5 Avg Aggregator y Q5 Filter | El estado en memoria | Se reconstruye desde el WAL y se completa lo que faltaba emitir (4.7) |
+| **Cliente** | La consulta en curso | La rehace desde cero con una sesión nueva. El sistema libera lo que esa consulta había ocupado (4.9) |
+| **Load Balancer** | Nada, no tiene estado | El cliente prueba con otro Load Balancer (4.9) |
+| **Gateway** | Las conexiones de sus clientes y sus sesiones | Las sesiones abiertas quedan registradas en un WAL. Al reiniciar se liberan, y los clientes rehacen la consulta (4.8, 4.9) |
+| **Q1 Filter, Q2 Filter y Tokenizer** | Nada, no tienen estado | El mensaje que estaba en proceso vuelve a la cola y lo reprocesa otra réplica. Los duplicados se descartan (4.5, 4.7) |
+| **Etapas con estado:** Image Fetcher, Q3 Vocabulary Join, Q4 Word Counter, Q4 Top 20 Merger, Q5 Avg Partial, Q5 Avg Aggregator y Q5 Filter | El estado en memoria | Se reconstruye desde el WAL y se completa lo que faltaba emitir (4.6) |
 | **Monitor** | La detección de caídas, si era el líder | Los demás monitores eligen un líder nuevo (4.4) |
 
 ### 4.3. Detección de caídas y reinicio
@@ -506,7 +506,58 @@ Para reconocer un batch repetido, cada batch necesita una identidad. La asigna e
   * *Deduplicar solo en el Gateway:* Q4 y Q5 ya habrían sumado el duplicado.
 * **Implementación:** `common/watermark` (marca de agua), `common/batchshard` (reparto `batch_id mod K`) y `batchTracker` en el Gateway.
 
-<!-- TODO: lo que sigue es texto viejo, se reordena en 4.6 a 4.10 según el esqueleto (WAL y snapshot; confirms y ACK al final; ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
+### 4.6. Estado en disco: WAL y snapshot
+
+Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher) lo pierden si el contenedor cae, y RabbitMQ no les vuelve a entregar lo que ya confirmaron. Por eso cada una guarda en disco lo que recibe, de modo que al reiniciar pueda reconstruir su estado hasta donde estaba. Para eso usan un *write-ahead log* (WAL): antes de modificar su estado, la etapa agrega al final de un archivo el mensaje que recibió. Hay un WAL por cliente. El Gateway usa el mismo formato para registrar las sesiones que tiene abiertas.
+
+* **Falla que resuelve:** una caída borra la memoria. Sin el WAL, el Q4 Word Counter perdería los conteos de todos sus clientes, y el Q3 Vocabulary Join su vocabulario. Con el WAL se reconstruye el estado exacto que tenía. El `ACK` a RabbitMQ se envía recién cuando el mensaje quedó en disco: lo que se confirmó está guardado, y lo que no, RabbitMQ lo reentrega.
+* **Cómo funciona:**
+  * **Formato:** un directorio por cliente (`<DATA_DIR>/<clientID>/`) con un archivo de registros de la forma `[largo del cuerpo: 4 bytes][tipo: 1 byte][n: 8 bytes][cuerpo]`. El `n` es el `batch_id`. Ningún registro tiene tipo 0, y al leer, un registro es válido si su tipo no es 0 y su largo no supera lo que queda del archivo. El primero que no cumple marca el final del log: lo que sigue es una escritura cortada por una caída, y se descarta.
+  * **Un registro por batch:** cada mensaje de entrada es un batch con su `batch_id`, y se guarda, se deduplica y se confirma de a uno. Así, después de una caída, la marca de agua indica con exactitud qué batches ya están guardados. Un registro que agrupara varios batches no permitiría saber cuáles de ellos ya se tenían.
+  * **Escritura:** el registro se escribe y se sincroniza a disco (`fsync`) antes de modificar el estado en memoria y antes del `ACK`. Si la escritura falla, se trunca al último registro válido y se reintenta, hasta 3 veces. Si sigue fallando, el worker se marca con error y se reinicia.
+  * **Orden de operaciones al recibir un mensaje**, en el paquete compartido `walstage` que usan Q4 Word Counter, Q4 Top 20 Merger, Q5 Avg Partial y Q5 Avg Aggregator:
+    1. Se decodifica. Si es inválido, se descarta.
+    2. Se descarta si el cliente ya terminó (tombstone, ver 4.8).
+    3. Se descarta si es repetido (marca de agua).
+    4. Se agrega al WAL.
+    5. Se aplica al estado en memoria.
+    6. Si la consulta cerró, se publica el resultado esperando los *confirms* de RabbitMQ, se registra `EMITIDO`, se agrega el tombstone y se borra el WAL del cliente.
+    7. `ACK`.
+  * **Recuperación:** al arrancar, por cada cliente que tenga directorio:
+    1. Si tiene tombstone (4.8), se borra su WAL.
+    2. Si no, se carga el último snapshot, si existe, y se reaplican los registros del log. Un registro cortado al final por la caída se descarta y el archivo se trunca ahí.
+    3. Si el log tiene `EMITIDO`, solo falta limpiar. Si la consulta había cerrado pero no hay `EMITIDO`, se vuelve a publicar el resultado: puede llegar dos veces, y quien lo recibe lo descarta por su `batch_id`.
+  * **Snapshot:** cada 100 registros de un cliente (`Q4_SNAPSHOT_INTERVAL` y `Q5_SNAPSHOT_INTERVAL`), la etapa guarda una foto de su estado en JSON y empieza un log nuevo. Cada par de foto y log lleva un número de generación. El orden evita dejar el estado inconsistente si el contenedor cae en el medio:
+    1. Escribe la foto en un archivo temporal y lo sincroniza a disco.
+    2. Crea el log de la generación siguiente, vacío.
+    3. Renombra el archivo temporal a su nombre definitivo. El renombrado es atómico: es el momento en que la nueva generación pasa a existir.
+    4. Borra la generación anterior.
+
+    Al recuperar se usa la generación más alta que tenga su foto completa. Si la caída ocurre antes del renombrado, queda en uso la generación anterior, con su log íntegro. Lo usan solo el Q4 Word Counter y el Q5 Avg Partial, que reciben un registro por batch del cliente.
+* **Qué guarda cada etapa:**
+
+| Etapa | Qué registra el WAL | Al recuperar |
+|---|---|---|
+| Q4 Word Counter | Cada batch recibido tal cual. Snapshot: conteos, marca de agua y total | Carga el snapshot y reaplica los registros posteriores |
+| Q4 Top 20 Merger | El top de cada shard | Reaplica y publica el top global si ya tenía los `K` |
+| Q5 Avg Partial | Cada batch recibido tal cual. Snapshot: suma, cantidad, marca de agua y total | Igual que el Q4 Word Counter |
+| Q5 Avg Aggregator | El parcial de cada shard | Reaplica y publica el promedio si ya tenía los `K` |
+| Q3 Vocabulary Join | Cada batch de vocabulario recibido, cada resultado confirmado y el EOF confirmado | Reconstruye el vocabulario y republica solo lo que no estaba confirmado |
+| Q5 Filter | Los artículos retenidos, el promedio y la marca de "drenado" | Si había promedio y no había terminado de drenar, lo termina |
+| Image Fetcher | El identificador de cada pedido cuyo resultado se publicó y confirmó. Las imágenes completas quedan en disco | No vuelve a descargar lo que ya publicó |
+| Gateway | Apertura y cierre de cada sesión | Publica `ABORT` de las sesiones que quedaron abiertas (4.8) |
+
+* **Límites:**
+  * El log crece con la cantidad de batches. Con un dataset de 8 GB de entrada, el log de cada Q4 Word Counter llegaría al orden de 1 GB, y recuperar sería releerlo y decodificarlo entero. Con snapshot se carga la foto y se releen como máximo 100 registros.
+  * Las demás etapas no usan snapshot: su log es chico o una foto repetiría su contenido.
+* **Alternativas descartadas:**
+  * *Guardar el estado completo después de cada mensaje:* en Q3 habría que reescribir todo el vocabulario acumulado en cada batch.
+  * *Un log único por componente:* borrar un cliente obligaría a compactarlo.
+* **Implementación:** `common/wal` (log y snapshot), `common/walstage` (el orden de operaciones compartido) y `common/tombstone`. Q3, Q5 Filter e Image Fetcher usan `common/wal` directamente, con sus propios tipos de registro.
+
+<!-- TODO figura: secuencia del orden de operaciones al recibir un mensaje con WAL (decodificar, tombstone, duplicado, WAL, aplicar, publicar con confirms, EMITIDO, tombstone, ACK) y de la recuperación. -->
+
+<!-- TODO: lo que sigue es texto viejo, se reordena en 4.7 a 4.10 según el esqueleto (confirms y ACK al final; ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
 
 <!-- NOTAS desde Q1, para la sección 4: (1) el filter no tiene WAL: solo tombstones persistentes (`tombstones.log`) y escucha su cola de control `q1_filter_<id>` para ABORT/COMPLETE. (2) Publica los resultados con publisher confirms antes de hacer ACK. (3) Ignora el EOF "legacy" que pudiera llegar por `article_dates`. (4) El gateway deduplica los resultados de Q1 por `batch_id` con `batchTracker` y cierra al completar 1..T. -->
 
@@ -517,18 +568,6 @@ Para reconocer un batch repetido, cada batch necesita una identidad. La asigna e
 <!-- NOTAS desde Q4, para la sección 4: Q4 Word Counter: WAL por cliente con cada batch recibido tal cual, y snapshot cada 100 registros (JSON con los conteos, la marca de agua y el total) para acotar el log y la recuperación; tombstones y cola de control `q4_word_counter_<k>`; publica el top con confirms y registra `EMITIDO` después, para no reemitir. Q4 Top 20 Merger: WAL con el top recibido de cada shard y `EMITIDO`; tombstones y cola de control; un top repetido no se cuenta dos veces. Si un contador cae después de publicar y antes de `EMITIDO`, reemite el top y el Merger lo toma una sola vez. -->
 
 <!-- NOTAS desde Q5, para la sección 4: Q5 Avg Partial: WAL por cliente con cada batch recibido tal cual y snapshot cada 100 registros (suma, cantidad, marca de agua y total); tombstones, cola de control, confirms y `EMITIDO`; un batch reentregado cae en el mismo partial y se descarta por la marca de agua. Q5 Avg Aggregator: WAL con el parcial de cada shard y `EMITIDO`; tombstones y cola de control; el promedio se publica a colas con nombre (`q5_average_<i>`) declaradas por el propio Aggregator, así que no se pierde si un filter está caído. Q5 Filter: WAL por cliente con los artículos retenidos (`kindArticles`), el promedio (`kindAverage`) y `kindDrained`; al recuperar, si había promedio sin `kindDrained` termina el drenado (puede republicar: at-least-once, el Gateway descarta los batches repetidos); tras el promedio publica directo y sin WAL; tombstones, cola de control y confirms. Si un contador de promedio llega repetido al filter, es inocuo. -->
-
-### Pendiente B. Persistencia de estado y control de duplicados (WAL)
-
-Los workers stateless (`tokenizer`, `q1_filter`, `q2_filter`) pueden caerse y reiniciarse en cualquier momento: como hacen `ack()` en RabbitMQ **después** de recibir el *publisher confirm* de todas sus salidas, cualquier mensaje vuelve a la cola y lo procesa otra réplica. Si llegaron a publicar algo antes de caer y se reenvía el mismo `batch_id`, el receptor siguiente lo deduplica.
-
-En los workers con estado acumulado entre batches (`q3_vocabulary_join`, `q4_word_counter`, `q4_top20_merger`, `q5_avg_partial`, `q5_avg_aggregator`, `q5_filter` y `q2_image_fetcher`) reconstruimos el estado al reiniciar mediante `common/wal`:
-
-* **Formato:** cada registro en disco se graba como `[4B tamaño][1B kind][8B key/n][body]`, seguido de `file.Sync()` (`fsync`) antes de modificar el estado en memoria y antes del `ack()` a RabbitMQ. Si una escritura falla a la mitad, el log trunca al último offset válido y reintenta. Al reiniciar, `scan()` lee los registros completos y trunca cualquier cola incompleta (`Truncate` + `Sync`) dejada por un `SIGKILL` a mitad de escritura.
-* **Cierre seguro y marcas post-envío:**
-  * En `common/walstage` (compartido por `q4_word_counter`, `q4_top20_merger`, `q5_avg_partial` y `q5_avg_aggregator`), tanto los batches de datos como el `EOF(total_batches)` se persisten en el WAL como `kindInput` antes de aplicarse. Si el proceso cae **después** de persistir el último mensaje que cierra al cliente pero **antes** de emitir el resultado, durante el arranque `Recover()` detecta `result.closed != nil && !result.emitted` y completa la emisión automáticamente para que el cierre nunca se pierda.
-  * Una vez confirmada la publicación, `walstage` graba la marca **`kindEmitted`** en el WAL, agrega el tombstone y elimina el WAL del cliente. Así, si el proceso muere justo después de emitir y antes de borrar el archivo o hacer `ack()`, al reiniciar ve `result.emitted == true` y no vuelve a emitir duplicados, completando solo la limpieza.
-  * Aplicamos el mismo patrón en las etapas con WAL específico: `q3_vocabulary_join` usa un WAL incremental con `kindQ3Input`, `kindQ3ResultConfirmed` y `kindQ3EOFConfirmed` (reenviando al recuperar solo los resultados no confirmados y el EOF si faltaba); `q5_filter` registra `kindArticles`, `kindAverage` y, tras confirmar los batches retenidos, escribe **`kindDrained`**; y `q2_image_fetcher` persiste en un WAL cada descarga ya publicada y confirmada junto con los archivos cacheados en disco.
 
 ### Pendiente C. Liberación de recursos: canal `COMPLETE` / `ABORT` y `tombstones`
 
