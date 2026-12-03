@@ -1,63 +1,37 @@
 @startuml
 skinparam shadowing false
 
-title Actividad · Q2 · Filtrado, Descarga y Publicación de Imágenes
+title Actividad · Q2 · Filtrado, descarga y publicación
 
 |Q2 Filter|
 start
-:Llega batch de artículos (`article_sections`);
-:Filtrar artículos modificados hasta 2020 inclusive\ncon sección biography / biographie e imagen referenciada;
+:Consumir batch de `article_sections`\ncon su `batch_id`;
+:Seleccionar artículos hasta 2020 inclusive\ncon biography / biographie e imagen;
+:Por cada seleccionado:\n`request_id = <batch_id>:<índice en el batch>`\n`k = fnv32a(clientID, request_id) % K`;
+:Publicar cada pedido en `image_downloads_<k>`\ny esperar el publisher confirm;
+:Publicar al Gateway el manifiesto del batch\n(`request_ids`, incluso vacío) y esperar confirm;
+:ACK del batch de entrada;
 
-if (¿Hay artículos que califican?) then (sí)
-  :Generar pedidos de descarga (nombre, URL, imagen);
-  :Distribuir pedidos por turno (round-robin)\nentre las colas de los fetchers (`image_downloads_[i]`);
-else (no)
-  :Contabilizar batch y confirmar mensaje\nsin generar pedidos de descarga;
-  stop
-endif
-
-:Contabilizar batch procesado y confirmar mensaje;
-note left
-  Al finalizar la entrada, los filtros coordinan
-  el conteo de batches. Cada filtro envía
-  su EOF a todos los fetchers.
+note right
+  El Gateway cierra Q2 al tener los manifiestos
+  de batch_id 1..T y un resultado terminal
+  por cada request_id declarado.
 end note
 
 |Image Fetcher|
-:Consumir pedido desde `image_downloads_[i]`;
-:Registrar el pedido como pendiente\ny asignarlo a un descargador;
-note right
-  Varios descargadores y un único publicador.
-  Mientras se publica una imagen,
-  se pueden descargar otras.
-end note
+:Consumir pedido de `image_downloads_<k>`;
+:Descargar a archivo temporal\n(turno global 1/s · 5 s totales · hasta 3 reintentos);
+:Validar que no esté vacío y que coincida\ncon `Content-Length`, si fue informado;
 
-:Descargar imagen a archivo temporal en disco\n(presupuesto total de 5 s, hasta 3 reintentos);
-if (¿Descarga exitosa?) then (sí)
-  :Leer archivo local y fragmentar en chunks\n(64 KiB por defecto);
-  :Publicar chunks numerados hacia el Gateway\ncon el último marcado como final;
-  :Eliminar archivo temporal local;
-else (fallo del origen: HTTP / red)
-  :Publicar nombre y URL sin imagen\npara conservar la fila en el CSV del cliente;
+if (¿Imagen válida?) then (sí)
+  :Publicar chunks de 64 KiB\n(confirm de cada chunk; el último es terminal);
+else (fallo definitivo)
+  :Publicar `Q2Result` sin imagen\ncon `error_kind` terminal y esperar confirm;
 endif
 
-:Confirmar pedido (ACK), quitarlo de pendientes\ny liberar cupo;
-note right
-  El ACK confirma la publicación.
-  Gateway entrega los resultados al cliente,
-  que reconstruye las imágenes y escribe el CSV.
-
-  El fetcher emite su EOF cuando recibió los EOFs
-  de todos los filtros y no quedan pendientes,
-  incluso si no recibió pedidos de imágenes.
-  Gateway espera a todos los fetchers para cerrar Q2.
-end note
+:Registrar en WAL el `request_id`\ncuya salida ya fue confirmada;
+:ACK del pedido de entrada;
+:Eliminar el archivo temporal, si existe;
 stop
-
-note left
-  Los errores internos detienen el fetcher.
-  Al apagar, se detiene el procesamiento,
-  se limpian temporales y se cierran conexiones.
-end note
 
 @enduml
