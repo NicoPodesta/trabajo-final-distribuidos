@@ -642,34 +642,41 @@ Todos los procesos del sistema capturan `SIGTERM` y `SIGINT`. Al recibirlas no t
 
 ### 5.1. Validación funcional contra el notebook de referencia
 
-<!-- TODO 5.1: mencionar las diferencias que el notebook compensa: Go/Python con `İ` (I turca con punto) y `Σ` final del griego (ver README, sección del tokenizer), y el desempate del top 20 de Q4: el notebook original desempata por orden de aparición y el adaptado por palabra ascendente. -->
+Cada corrida se valida con `scripts/comparar.py` contra el notebook de Kaggle que da el enunciado (`scripts/analisis_cliente.ipynb`, que se ejecuta con `scripts/notebook.sh`). El comparador revisa cada consulta por separado:
 
-Validamos cada corrida de forma automatizada con `scripts/comparar.py` contra el notebook de referencia de la cátedra (`scripts/analisis_cliente.ipynb`, ejecutado con `scripts/notebook.sh`). El comparador verifica coincidencia exacta en Q1, Q3 y Q5 (como conjuntos de filas sin depender del orden), el Top 20 y criterio de desempate en Q4, y que todas las filas de Q2 pertenezcan a la selección esperada sin duplicados.
+* **Q1, Q3 y Q5:** las filas tienen que coincidir exactamente, comparadas como conjunto, sin depender del orden.
+* **Q4:** el top 20 tiene que coincidir. Si difiere el orden pero solo dentro de empates, lo informa aparte.
+* **Q2:** cada fila obtenida tiene que pertenecer a la selección esperada y no puede haber duplicados.
 
-### 5.2. Simulador de fallas automatizado (Chaos Monkey)
+### 5.2. Simulador de fallas (Chaos Monkey)
 
-Desarrollamos `scripts/simular_fallas.py` (Python 3 estándar) para inyectar caídas abruptas (`SIGKILL`) mientras los clientes procesan un volumen significativo del dataset. Excluye automáticamente a RabbitMQ y preserva siempre un monitor seguidor vivo (nunca al líder Bully), garantizando que sobreviva al menos un monitor y que las caídas puedan disparar elecciones de líder. Soporta tres escenarios automatizados y filtros por prefijo (`--only` / `--exclude`):
+`scripts/simular_fallas.py` inyecta caídas con `SIGKILL` mientras los clientes procesan el dataset. Nunca mata a RabbitMQ, a los clientes ni a los Gateways, salvo en el escenario que los prueba a propósito. Siempre deja a salvo a un monitor que no es el líder, así que nunca caen todos los monitores a la vez, y el líder sí puede caer. Acepta los filtros `--only` y `--exclude`, por prefijo de nombre.
 
-* **`random` (Chaos Monkey periódico):** cada `--interval` segundos mata al azar un contenedor entre workers, load balancers y monitores elegibles, verificando que el líder lo detecte por UDP y lo reinicie sin alterar los resultados finales. Con `--only monitor_` permite focalizar las bajas en los monitores para observar elecciones de líder Bully en vivo.
-* **`catastrophe`:** mata simultáneamente todos los contenedores elegibles para poner a prueba la recuperación masiva de WALs, el reencolado en RabbitMQ, la elección de líder y los reinicios concurrentes.
-* **`client-gateway`:** mata y vuelve a levantar un `client_*` (validando la limpieza de `.tmp-attempt-*` y el reintento atómico) y mata un `gateway_*` en plena transferencia (validando el `ABORT` desde `open_sessions`, la reconexión del cliente a otro Gateway vía Load Balancer y el reinicio del Gateway caído).
+* **`random`:** cada `--interval` segundos mata un contenedor elegido al azar entre las etapas, los Load Balancers y los monitores. Con `--only monitor_` las caídas se concentran en los monitores, y sirve para ver las elecciones de líder (4.4).
+* **`catastrophe`:** mata a todos los contenedores elegibles a la vez, para probar la recuperación masiva: todas las etapas reconstruyéndose desde su WAL, los mensajes reentregados por RabbitMQ y los reinicios simultáneos.
+* **`client-gateway`:** mata un cliente y lo vuelve a levantar a los 10 s, y después mata un Gateway en plena transferencia. Prueba el reintento del cliente y la liberación de las sesiones abiertas (4.9).
 
-### 5.3. Comparación de performance contra TP de Escalabilidad
+En los tres escenarios el criterio de éxito es el mismo: los resultados finales de cada cliente tienen que seguir coincidiendo con el notebook (5.1).
 
-Para medir de forma justa el overhead de la arquitectura con tolerancia a fallas frente a la entrega de Escalabilidad (`tag tp-escalabilidad`), construimos `scripts/performance.py`, que automatiza ambas mediciones en igualdad de condiciones (sin fallas, mismo hardware, mismo dataset en `input/client_{0,1,2}` y misma topología de 3 réplicas por etapa de procesamiento):
+### 5.3. Comparación de performance contra Escalabilidad
 
-1. Levanta `tp-escalabilidad` en un *worktree* temporal de Git generando la topología de 3 réplicas por etapa (alineando `q3_vocabulary_join` a 3 réplicas en ambas versiones), espera a que los Gateways y Tokenizers estén listos y cronometra desde el arranque de los clientes hasta que todos salen con código `0`.
-2. Repite el mismo procedimiento sobre la versión actual de `tolerancia` (con 3 Load Balancers, 3 monitores, WALs con `fsync`, *publisher confirms*, healthchecks UDP y canal de control), limpiando volúmenes y `output/` entre corridas.
-3. Ejecuta 3 repeticiones por versión (guardando el resumen en `output/performance/*.csv`) para amortiguar la variabilidad de red de Wikimedia en Q2.
+Se compara cuánto tarda el sistema de punta a punta en la entrega anterior, Escalabilidad, y en esta versión con tolerancia a fallas. Ambas corren sin fallas, con el mismo dataset y la misma topología: tres clientes y tres réplicas por etapa. La diferencia entre las dos es lo que cuesta la tolerancia a fallas en tiempo de ejecución.
 
-| Versión | Topología | Promedio (s) | Delta vs. Escalabilidad | Mín / Máx (s) | Corridas (s) |
+La medición la automatiza `scripts/performance.py`. Por cada versión levanta el sistema desde cero, toma el tiempo desde que arrancan los clientes hasta que todos terminan sin error, y repite eso tres veces. Se repite porque Q2 descarga imágenes de Wikimedia y esa parte varía con la red de una corrida a otra. Entre corridas se limpian los volúmenes y los resultados, para que ninguna parta con estado de la anterior.
+
+En la tabla, el promedio es el de las tres corridas y la diferencia es la de esta versión respecto de Escalabilidad. También se muestran el mínimo, el máximo y el tiempo de cada corrida, para ver cuánto varían.
+
+| Versión | Topología | Promedio (s) | Diferencia con Escalabilidad | Mín / Máx (s) | Corridas (s) |
 | :--- | :--- | ---: | ---: | :---: | :--- |
-| `tp-escalabilidad` | 3 clientes, 3 réplicas/etapa, 1 LB | *Pendiente* | baseline | *Pendiente* | *Pendiente* |
-| `tolerancia` | 3 clientes, 3 réplicas/etapa, 3 LBs, 3 monitores | *Pendiente* | *Pendiente* | *Pendiente* | *Pendiente* |
+| Escalabilidad | 3 clientes, 3 réplicas por etapa, 1 Load Balancer | *Pendiente* | base | *Pendiente* | *Pendiente* |
+| Tolerancia | 3 clientes, 3 réplicas por etapa, 3 Load Balancers, 3 monitores | *Pendiente* | *Pendiente* | *Pendiente* | *Pendiente* |
 
-*(Completar esta tabla y el análisis de los valores obtenidos una vez ejecutado `python3 scripts/performance.py`).*
+<!-- TODO: completar la tabla con `scripts/performance.py` -->
 
-El overhead esperado en `tolerancia` se explica por las escrituras síncronas a disco (`fsync` en los registros de WAL y lápidas), los *publisher confirms* de RabbitMQ y el envío de mensajes vacíos por `batch_id` — parcialmente compensado por el aumento de `prefetch` (`4` y `20` frente a `1`) y la eliminación de las rondas de sincronización de EOF entre réplicas.
+La diferencia tiene dos orígenes:
+
+* **Q2 descarga más imágenes.** En Escalabilidad, Q2 no estaba ajustado a los límites de Wikimedia: casi todas las descargas fallaban con el error 429 y terminaba rápido porque casi no bajaba imágenes. Hoy respeta esos límites y reintenta, con una cobertura cercana al 100 %. Tarda más, pero entrega un resultado mucho más completo, así que esta parte de la diferencia no es costo de la tolerancia.
+* **El costo propio de la tolerancia.** Cada etapa con estado guarda en disco lo que recibe antes de procesarlo, espera la confirmación de RabbitMQ antes de cada `ACK` y revisa si cada mensaje es repetido o de un cliente que ya terminó. Es trabajo por mensaje que Escalabilidad no hacía. El tiempo de recuperación tras una caída no entra en la tabla, porque la medición es sin fallas.
 
 ---
 
