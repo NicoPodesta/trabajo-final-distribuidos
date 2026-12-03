@@ -500,7 +500,12 @@ Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher) lo pierden si el 
 * **Cómo funciona:**
   * **Formato:** un directorio por cliente (`<DATA_DIR>/<clientID>/`) con un archivo de registros de la forma `[largo del cuerpo: 4 bytes][tipo: 1 byte][n: 8 bytes][cuerpo]`. El `n` es el `batch_id`. Ningún registro tiene tipo 0, y al leer, un registro es válido si su tipo no es 0 y su largo no supera lo que queda del archivo. El primero que no cumple marca el final del log: lo que sigue es una escritura cortada por una caída, y se descarta.
   * **Un registro por batch:** cada mensaje de entrada es un batch con su `batch_id`, y se guarda, se deduplica y se confirma de a uno. Así, después de una caída, la marca de agua indica con exactitud qué batches ya están guardados. Un registro que agrupara varios batches no permitiría saber cuáles de ellos ya se tenían.
-  * **Escritura:** el registro se escribe y se sincroniza a disco (`fsync`) antes de modificar el estado en memoria y antes del `ACK`. Si la escritura falla, se trunca al último registro válido y se reintenta, hasta 3 veces. Si sigue fallando, el worker se marca con error y se reinicia.
+  * **Escritura:** el registro se escribe y se sincroniza a disco con `fsync` (`File.Sync` en Go) antes de modificar el estado en memoria y antes del `ACK`.
+    * **Por qué `fsync`:** que un `write` termine bien solo significa que los datos llegaron a la caché del sistema operativo, no que estén en el disco ([write(2)](https://man7.org/linux/man-pages/man2/write.2.html)). `fsync` bloquea hasta que el dispositivo confirma la escritura, incluida su propia caché ([fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html), [os.File.Sync](https://pkg.go.dev/os#File.Sync)). Un `Flush` de `bufio` no alcanza: solo pasa al sistema operativo lo que estaba en el buffer del proceso, que es lo mismo que hace un `write` ([Go by Example](https://gobyexample.com/writing-files)).
+    * **Directorios:** el `fsync` de un archivo no asegura que su entrada en el directorio también esté en disco. Por eso, después de crear, renombrar o borrar archivos, también se sincroniza el directorio.
+    * **Alcance:** ante un `docker kill` el kernel sigue vivo y conserva su caché, así que alcanzaría con el `write`. El `fsync` cubre además un corte de luz o la caída del host.
+
+    Si la escritura falla, se trunca al último registro válido y se reintenta, hasta 3 veces. Si sigue fallando, el worker se marca con error y se reinicia.
   * **Orden de operaciones al recibir un mensaje**, en el paquete compartido `walstage` que usan Q4 Word Counter, Q4 Top 20 Merger, Q5 Avg Partial y Q5 Avg Aggregator:
     1. Se decodifica. Si es inválido, se descarta.
     2. Se descarta si el cliente ya terminó (tombstone, ver 4.8).
