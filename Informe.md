@@ -680,8 +680,24 @@ La diferencia tiene dos orígenes:
 
 ---
 
-## 6. Límites y consideraciones finales
+## 6. Conclusiones
 
-* **Topología fija durante la ejecución:** la cantidad de réplicas de las etapas sharded (`q3_vocabulary_join`, `q4_word_counter`, `q5_avg_partial`, `q2_image_fetcher`) se define al generar el Compose y se mantiene fija durante la corrida para que los hashes y el conteo de particiones esperadas sean consistentes.
-* **Dependencias externas y punto único de mensajería:** RabbitMQ actúa como bus central de mensajería (no se replica dentro del alcance del TP) y la velocidad de Q2 está acotada por la latencia y las cuotas de descarga de Wikimedia.
-* **Tiempo de recuperación acotado:** ante la caída de un nodo, la detección toma en torno a `MAX_MISSED_PINGS × CHECK_INTERVAL` ($\approx 5\text{ s}$) más el tiempo de reinicio del contenedor y el replay de su WAL, tiempo durante el cual las etapas sin afinidad continúan procesando normalmente en las réplicas restantes.
+El sistema tolera la caída de cualquier contenedor propio: los resultados que recibe cada cliente son los mismos que sin fallas, y le llegan exactamente una vez. No lo logra un mecanismo solo, sino cuatro que se apoyan entre sí. El Gateway numera los batches, así cada etapa puede descartar repetidos. Cada etapa con estado guarda en disco lo que recibe, para reconstruirse al reiniciar. Cada etapa publica con confirmación antes de hacer `ACK`, y así no se pierde nada entre la cola de entrada y la de salida. Y cuando una consulta termina o se abandona, se libera lo que dejó.
+
+**Decisiones y trade-offs**
+
+Varias decisiones fueron un compromiso entre simplicidad y completitud. Cuando la opción simple alcanzaba, la elegimos, y solo sumamos complejidad donde el problema lo exigía:
+
+* **Numerar los batches en el Gateway.** Es el único componente que ve todo lo que manda un cliente, así que puede numerar de corrido. Con eso alcanzó una marca de agua en vez de guardar cada ID visto, y la barrera de EOF entre réplicas dejó de hacer falta. Es la decisión que más simplificó el sistema, a cambio de que cada etapa tenga que producir la misma salida para la misma entrada.
+* **Rehacer la consulta entera cuando algo corta la sesión.** Retomarla a mitad de camino hubiera ahorrado trabajo, pero obligaba a saber qué batches ya se procesaron en cada etapa. Preferimos repetir la consulta y liberar lo que quedó, a cambio de que un corte tarde en recuperarse.
+* **Bully para el líder de los monitores, y no un anillo.** Con tres nodos el anillo no aporta nada y hay que rearmarlo cada vez que uno cae. Bully es simple y tolera la caída de dos de tres.
+* **Un registro del WAL por cada batch.** Cada batch se guarda, se deduplica y se confirma por separado, así que después de una caída se sabe con exactitud cuáles ya estaban. Agrupar varios en un registro reduciría las escrituras a disco, pero no permitiría saber cuáles del grupo se tenían. El costo es una escritura por batch, y que una caída entre guardar y confirmar reprocese ese batch. Como los repetidos se descartan, no afecta el resultado.
+* **Snapshot solo donde hacía falta.** El WAL solo habría bastado por simplicidad, pero en Q3, Q4 y Q5 el log crece con el dataset y recuperar sería releerlo entero.
+* **Healthcheck por consulta del monitor.** Los contenedores son pasivos y cada uno decide cuándo dejar de responder ante un error. A cambio, el monitor solo detecta procesos que cayeron o se marcaron con error, no los que quedaron colgados sin fallar.
+* **RabbitMQ sin persistencia.** El enunciado supone que no cae, así que la persistencia no aporta tolerancia dentro del alcance. Evitarla nos ahorra la escritura a disco de cada mensaje.
+* **Q3 Vocabulary Join y Q4 Top 20 Merger como cuellos de botella.** Mientras uno está caído, esa parte de la consulta espera. Lo aceptamos porque su trabajo por cliente es menor que el de las etapas que procesan el volumen de artículos, y porque la detección y el reinicio llevan del orden de segundos (4.3), poco frente a la duración de una consulta. Replicarlos habría exigido coordinar a las réplicas entre sí, una complejidad que no se justificaba.
+
+**Qué quedó por mejorar**
+
+* **Que el cliente retome la consulta.** Hoy un corte la repite entera. Retomarla exigiría que el cliente y las etapas acuerden desde qué batch seguir.
+* **Replicar los cuellos de botella.** Si el Merger o un Join llegaran a limitar el tiempo total, habría que replicarlos o repartirlos, y eso reabre el problema de coordinar entre réplicas que la numeración de batches evitó.
