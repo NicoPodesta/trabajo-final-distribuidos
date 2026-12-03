@@ -414,7 +414,6 @@ Un contenedor puede caer en cualquier punto de su ejecución, sin apagado ordena
 * **Caída del cliente o del Gateway:** la consulta no se retoma. Vuelve a empezar como una consulta nueva y el sistema libera lo que dejó la anterior. Al Gateway lo reinicia su monitor. Al cliente no lo reinicia ningún monitor: se supone que quien lo lanzó lo levanta de nuevo.
 * **Caída de un monitor, incluido el líder:** se elige otro líder con Bully (4.4).
 * **Mensajes repetidos:** RabbitMQ reentrega todo lo que no tuvo `ACK` si el proceso cae antes de confirmarlo.
-* **Mensajes inválidos:** uno mal formado no debe tumbar a la réplica ni reintentarse para siempre.
 * **Conexión cortada con RabbitMQ o con el otro extremo de un socket:** el proceso termina y se reinicia (4.3).
 
 **Qué suponemos**
@@ -584,7 +583,7 @@ Cuando una consulta termina o se abandona, cada etapa tiene que liberar lo que g
   * **Cola de control por réplica:** cada réplica con estado consume su propia cola, `control_<réplica>` (por ejemplo `control_q4_word_counter_1`), así que cada aviso les llega a todas. Las colas tienen nombre fijo y no son exclusivas: existen aunque la réplica esté caída, y el aviso queda esperando hasta que vuelve. El Gateway las declara al arrancar para todas las réplicas, así existen aunque alguna todavía no haya arrancado.
   * **Qué hace la réplica con el aviso**, igual para `ABORT` y `COMPLETE`:
     1. Agrega un tombstone del cliente.
-    2. Descarta su estado en memoria.
+    2. Descarta su estado en memoria. El Image Fetcher, además, cancela las descargas en curso de ese cliente.
     3. Borra su WAL.
     4. Envía el `ACK`.
 
@@ -620,17 +619,22 @@ Si el cliente o el Gateway al que estaba conectado caen, la consulta no se retom
   * **Gateway:** el registro de sesiones vive en `sessions.log`, con el formato del WAL (4.6). Al arrancar, `abortLeftOpenSessions` lo recorre y publica el `ABORT` de cada sesión abierta. Al cerrar una sesión, `publishControl` publica el aviso.
   * **Cliente:** el reintento está en el bucle de `client/client.go`. En `client/writer.go`, cada intento escribe en un directorio `.tmp-attempt-*` que `Commit` mueve a su lugar y `Discard` borra. Al arrancar, `CleanupStaleAttempts` elimina los que haya dejado una ejecución anterior.
 
-<!-- TODO: lo que sigue es texto viejo, se reordena en 4.10 (mensajes inválidos y apagado ordenado). Límite a ubicar: panic con mensaje válido (loop de reinicios). -->
 
-<!-- NOTAS desde Q2, para la sección 4: Q2 Filter: tombstones y cola de control `q2_filter_<id>`; publica pedidos y manifiesto con publisher confirms antes del ACK; el `request_id` estable y el fetcher fijo permiten reprocesar un batch reentregado sin duplicar. Image Fetcher: caché de imágenes completas y WAL de salidas confirmadas, para no volver a descargar de Wikimedia tras un reinicio del filter o del fetcher (segundo motivo del reparto por hash); la descarga parcial se renombra al completarse; el pedido se confirma al publicar (indica publicación en RabbitMQ, no que el cliente la guardó); cancela las descargas activas ante ABORT/COMPLETE; hallazgo abierto: `DATA_DIR=/data` sin volumen con nombre en el compose. Gateway y cliente: descartan resultados y manifiestos repetidos; el cliente elimina las imágenes incompletas al cerrar. -->
+### 4.10. Apagado ordenado
 
-<!-- NOTAS desde Q3, para la sección 4: Q3 Vocabulary Join: WAL incremental por cliente (`kindQ3Input`, `kindQ3ResultConfirmed`, `kindQ3EOFConfirmed`); al recuperar reenvía solo los resultados no confirmados y el EOF si faltaba; tombstones y cola de control; healthcheck y está en los TARGETS del monitor; confirma el mensaje recién después de procesarlo y publicar sus resultados; ante un mensaje inválido o un error de publicación lo rechaza con reencolado y detiene el consumo. Gateway: descarta resultados repetidos por (`join_id`, `batch_id`) y EOF repetidos por `join_id`. -->
+Todos los procesos del sistema capturan `SIGTERM` y `SIGINT`. Al recibirlas no terminan en seco: dejan de tomar trabajo nuevo, terminan lo que tienen en curso y cierran sus recursos, de modo que el estado en disco y en RabbitMQ queda consistente y el proceso puede volver a arrancar normalmente.
 
-<!-- NOTAS desde Q5, para la sección 4: Q5 Avg Partial: WAL por cliente con cada batch recibido tal cual y snapshot cada 100 registros (suma, cantidad, marca de agua y total); tombstones, cola de control, confirms y `EMITIDO`; un batch reentregado cae en el mismo partial y se descarta por la marca de agua. Q5 Avg Aggregator: WAL con el parcial de cada shard y `EMITIDO`; tombstones y cola de control; el promedio se publica a colas con nombre (`q5_average_<i>`) declaradas por el propio Aggregator, así que no se pierde si un filter está caído. Q5 Filter: WAL por cliente con los artículos retenidos (`kindArticles`), el promedio (`kindAverage`) y `kindDrained`; al recuperar, si había promedio sin `kindDrained` termina el drenado (puede republicar: at-least-once, el Gateway descarta los batches repetidos); tras el promedio publica directo y sin WAL; tombstones, cola de control y confirms. Si un contador de promedio llega repetido al filter, es inocuo. -->
+* **Falla que resuelve:** un proceso que termina en el medio de lo que hacía deja trabajo a medias: un mensaje tomado de la cola y no confirmado, un registro del WAL a medio escribir. Esas situaciones se recuperan (4.6, 4.7), pero es mejor no generarlas cuando el proceso puede avisar que se va.
+* **Cómo funciona:**
+  1. Al recibir la señal, el proceso cancela un contexto raíz del que depende todo lo que tiene en marcha.
+  2. Deja de consumir mensajes de RabbitMQ y de aceptar conexiones nuevas.
+  3. Termina el mensaje en curso. Lo que no llegó a confirmar lo reentrega RabbitMQ.
+  4. Cierra canales, sockets y archivos.
 
-### Pendiente E. Apagado ordenado (`Graceful Shutdown`)
+  En el cliente, el intento en curso se cancela y se descarta su directorio temporal (4.9).
+* **Límites:** `SIGKILL` no se puede capturar, así que el apagado ordenado no reemplaza a la recuperación con WAL.
+* **Implementación:** `common/shutdown` cancela el contexto al recibir la señal, y cada componente lo usa para cerrarse. Algunos (Gateway, Load Balancer, Q3 e Image Fetcher) capturan la señal directamente con la librería estándar, con el mismo efecto.
 
-Todos los procesos en Go capturan `SIGTERM` y `SIGINT` mediante `common/shutdown`. Al recibir la señal cancelan el contexto raíz, detienen el consumo de nuevos mensajes en RabbitMQ (`StopConsuming()`) o nuevas conexiones TCP, dejan finalizar los mensajes en curso (o los liberan para que RabbitMQ los reencole) y cierran ordenadamente canales, sockets, archivos WAL, lápidas y temporales en disco.
 
 ---
 
