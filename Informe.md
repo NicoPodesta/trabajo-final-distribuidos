@@ -254,8 +254,6 @@ Q2 se divide en dos etapas para no consultar Internet por artículos que no cump
 ![Diagrama de actividad de Q2](Diagramas/actividad/actividad%20q2.png)
 *Figura 8 — Flujo interno de descarga y publicación en Q2 (fuente en [actividad q2.puml](Diagramas/actividad/actividad%20q2.puml)).*
 
-<!-- TODO figura 8 (Q2, actividad): sacar "los filtros coordinan el conteo de batches" y el EOF de cada filtro a los fetchers; el reparto no es round-robin sino por hash; el Gateway no espera el EOF de los fetchers sino los manifiestos y las imágenes declaradas. -->
-
 **Entrega al cliente.** El Gateway envía cada fragmento y espera el `Ack` del cliente. El cliente los guarda en un archivo parcial y, al recibir el último, lo convierte en la imagen definitiva. `q2_results.csv` agrega dos columnas: `status` (`downloaded` o `failed`) y `error_kind`.
 
 ![Diagrama de secuencia de Q2](Diagramas/secuencia/secuencia%20q2-entrega-imagen-chunks.png)
@@ -375,8 +373,6 @@ Q5 compara dos grupos de artículos que llegan por caminos separados: los de has
 
 ![Diagrama de actividad de Q5 Filter](Diagramas/actividad/actividad%20q5-filter.png)
 *Figura 13 — Manejo de candidatos retenidos y llegada del promedio en el Q5 Filter (fuente en [actividad q5-filter.puml](Diagramas/actividad/actividad%20q5-filter.puml)).*
-
-<!-- TODO figura 13 (Q5, actividad): sacar la "barrera de conteo (`q5_filter_control`)", el `pendingStore`, las tandas de 1000 artículos y el EOF de Q5; el filter no emite EOF, el Gateway cierra por batch_id. -->
 
 ![Diagrama de secuencia de Q5](Diagramas/secuencia/secuencia%20q5-promedio.png)
 *Figura 14 — Convergencia del cálculo del promedio global y el filtrado de recientes en Q5 (fuente en [secuencia q5-promedio.puml](Diagramas/secuencia/secuencia%20q5-promedio.puml)).*
