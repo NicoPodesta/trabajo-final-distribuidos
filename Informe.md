@@ -651,23 +651,21 @@ En los tres escenarios el criterio de éxito es el mismo: los resultados finales
 
 ### 5.3. Comparación de performance contra Escalabilidad
 
-Se compara cuánto tarda el sistema de punta a punta en la entrega anterior, Escalabilidad, y en esta versión con tolerancia a fallas. Ambas corren sin fallas, con el mismo dataset y la misma topología: tres clientes y tres réplicas por etapa. La diferencia entre las dos es lo que cuesta la tolerancia a fallas en tiempo de ejecución.
+Se compara cuánto tarda el sistema de punta a punta en la entrega anterior, Escalabilidad, y en esta versión con tolerancia a fallas. Ambas corren sin fallas, con el mismo dataset (16,60 GiB, 3 clientes, 1.343 imágenes en Q2) y la misma topología: tres clientes y tres réplicas por etapa. La diferencia entre las dos es lo que cuesta la tolerancia a fallas y el control de cuota de Q2 en tiempo de ejecución.
 
 La medición la automatiza `scripts/performance.py`. Por cada versión levanta el sistema desde cero, toma el tiempo desde que arrancan los clientes hasta que todos terminan sin error, y repite eso tres veces. Se repite porque Q2 descarga imágenes de Wikimedia y esa parte varía con la red de una corrida a otra. Entre corridas se limpian los volúmenes y los resultados, para que ninguna parta con estado de la anterior.
 
-En la tabla, el promedio es el de las tres corridas y la diferencia es la de esta versión respecto de Escalabilidad. También se muestran el mínimo, el máximo y el tiempo de cada corrida, para ver cuánto varían.
+En la tabla, el promedio es el de las tres corridas y la diferencia es la de esta versión respecto de Escalabilidad. También se muestran el mínimo, el máximo, el tiempo de cada corrida y la tasa de éxito en Q2.
 
-| Versión | Topología | Promedio (s) | Diferencia con Escalabilidad | Mín / Máx (s) | Corridas (s) |
-| :--- | :--- | ---: | ---: | :---: | :--- |
-| Escalabilidad | 3 clientes, 3 réplicas por etapa, 1 Load Balancer | *Pendiente* | base | *Pendiente* | *Pendiente* |
-| Tolerancia | 3 clientes, 3 réplicas por etapa, 3 Load Balancers, 3 monitores | *Pendiente* | *Pendiente* | *Pendiente* | *Pendiente* |
-
-<!-- TODO: completar la tabla con `scripts/performance.py` -->
+| Versión | Topología | Promedio (s) | Diferencia con Escalabilidad | Mín / Máx (s) | Corridas (s) | Éxito Q2 |
+| :--- | :--- | ---: | ---: | :---: | :--- | :--- |
+| Escalabilidad | 3 clientes, 3 réplicas por etapa, 1 Load Balancer | 275,41 | base | 270,43 / 282,17 | 270,43 · 273,64 · 282,17 | 86,0% · 85,5% · 85,3% |
+| Tolerancia | 3 clientes, 3 réplicas por etapa, 3 Load Balancers, 3 monitores | 1491,96 | +441,7% | 1478,65 / 1508,42 | 1478,65 · 1488,80 · 1508,42 | 99,8% · 99,9% · 99,9% |
 
 La diferencia tiene dos orígenes:
 
-* **Q2 descarga más imágenes.** En Escalabilidad, Q2 no estaba ajustado a los límites de Wikimedia: casi todas las descargas fallaban con el error 429 y terminaba rápido porque casi no bajaba imágenes. Hoy respeta esos límites y reintenta, con una cobertura cercana al 100 %. Tarda más, pero entrega un resultado mucho más completo, así que esta parte de la diferencia no es costo de la tolerancia.
-* **El costo propio de la tolerancia.** Cada etapa con estado guarda en disco lo que recibe antes de procesarlo, espera la confirmación de RabbitMQ antes de cada `ACK` y revisa si cada mensaje es repetido o de un cliente que ya terminó. Es trabajo por mensaje que Escalabilidad no hacía. El tiempo de recuperación tras una caída no entra en la tabla, porque la medición es sin fallas.
+* **Q2 respeta las cuotas de Wikimedia y descarga casi el 100 %.** Wikimedia limita la concurrencia y las ráfagas para clientes (unas 3 descargas simultáneas). En Escalabilidad, los fetchers disparaban múltiples descargas en paralelo sin control global: completaban en ~4,5 min, pero saturaban el servicio externo y perdían alrededor del 14,4 % de las imágenes (~193 fallos por corrida). Atendiendo a esto, hoy cada fetcher usa un único descargador (máximo 3 en vuelo entre las 3 réplicas) y se turnan por reloj para iniciar a lo sumo 1 descarga por segundo en total. Ese ritmo fija un piso de ~1.343 s (~22,4 min) para las 1.343 imágenes —alrededor del 90 % del tiempo total (~24,9 min), mientras que el resto de las consultas termina mucho antes—, pero elimina los errores `429` y eleva la cobertura al 99,8–99,9 % (los únicos 2 fallos constantes son `http_404` reales en Wikimedia). Esta parte de la diferencia responde al ajuste de calidad de Q2, no al costo de la tolerancia.
+* **El costo propio de la tolerancia.** Cada etapa con estado guarda en disco lo que recibe antes de procesarlo (`fsync`), espera la confirmación de RabbitMQ antes de cada `ACK` y revisa si cada mensaje es repetido o de un cliente que ya terminó. Es trabajo por mensaje que Escalabilidad no hacía. El tiempo de recuperación tras una caída no entra en la tabla, porque la medición es sin fallas.
 
 ---
 
