@@ -21,6 +21,7 @@
 <path d="M 640.5,183.5 L 687,184 L 687,208 L 735.5,208.5" stroke="#526d86" fill="none" stroke-width="0.75"/>
 <path d="M 735.5,208.5 L 731.5167065143827,206.8588500959879 L 731.4837185766136,210.05868005958936 Z" stroke="#526d86" fill="#526d86" stroke-width="0.4"/>
 <path d="M 811.5,208.5 L 915.5,208.5" stroke="#526d86" fill="none" stroke-width="0.75"/>
+<path d="M 953.0,246.5 L 953.0,264.0" stroke="#526d86" fill="none" stroke-width="0.75"/>
 <path d="M 773.5,246.5 L 774,359 L 1168,359 L 1168.0,440.5" stroke="#526d86" fill="none" stroke-width="0.75"/>
 <path d="M 1168.0,440.5 L 1169.6,436.5 L 1166.4,436.5 Z" stroke="#526d86" fill="#526d86" stroke-width="0.4"/>
 <path d="M 1099.5,464.0 L 1043.5,463.5" stroke="#526d86" fill="none" stroke-width="0.75"/>
@@ -79,13 +80,17 @@
 <text x="953.0" y="187.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="700" fill="#2d475d">Presencias</text>
 <text x="953.0" y="198.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">word → en / fr</text>
 <text x="953.0" y="208.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">enviado: bool</text>
-<text x="953.0" y="219.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">memoria</text>
+<text x="953.0" y="219.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">T + watermark</text>
 <text x="953.0" y="229.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">por client_id</text>
+<path d="M 865,264 H 1029 L 1041,276 V 300 H 865 Z" stroke="#b88837" fill="#fff7e9" stroke-width="0.8"/>
+<path d="M 1029,264 V 276 H 1041" stroke="#b88837" fill="none" stroke-width="0.8"/>
+<text x="953.0" y="277.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="700" fill="#2d475d">WAL + snapshot</text>
+<text x="953.0" y="288.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">replay al reiniciar</text>
 <ellipse cx="844.0" cy="463.5" rx="37.5" ry="38.0" fill="#fff5db" stroke="#cc980c" stroke-width=".8"/>
 <path d="M 806.5,505.5 H 881.5" stroke="#cc980c" fill="none" stroke-width="0.8"/>
 <text x="844.0" y="455.1" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6" font-weight="700" fill="#2d475d">Sesiones</text>
 <text x="844.0" y="463.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6" font-weight="400" fill="#2d475d">client_id → socket</text>
-<text x="844.0" y="471.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6" font-weight="400" fill="#2d475d">EOF por réplica</text>
+<text x="844.0" y="471.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6" font-weight="400" fill="#2d475d">Q3: K EOF</text>
 <path d="M 195.5,160.5 H 315.5 C 323.5,160.5 323.5,206.5 315.5,206.5 H 195.5 Z" stroke="#8582b4" fill="#f0f1f9" stroke-width="0.8"/>
 <ellipse cx="195.5" cy="183.5" rx="6" ry="23.0" fill="#f0f1f9" stroke="#8582b4" stroke-width=".8"/>
 <text x="255.0" y="170.06" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="700" fill="#2d475d">abstracts</text>
@@ -100,28 +105,32 @@
 <path d="M 1105.5,440.5 H 1231.5 C 1239.5,440.5 1239.5,487.5 1231.5,487.5 H 1105.5 Z" stroke="#8582b4" fill="#f0f1f9" stroke-width="0.8"/>
 <ellipse cx="1105.5" cy="464.0" rx="6" ry="23.5" fill="#f0f1f9" stroke="#8582b4" stroke-width=".8"/>
 <text x="1168.0" y="455.04" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="700" fill="#2d475d">results_&lt;gatewayID&gt;</text>
-<text x="1168.0" y="464.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">Q3: word</text>
-<text x="1168.0" y="472.96" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">type, client_id, query_id</text>
-<rect x="141.75234375" y="167.46" width="43.4953125" height="10.799999999999999" fill="#f8fbff"/>
-<text x="163.5" y="173.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">Lotes + EOF</text>
+<text x="1168.0" y="464.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="5.8" font-weight="400" fill="#2d475d">Q3: word, join_id, batch_id</text>
+<text x="1168.0" y="472.96" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="5.8" font-weight="400" fill="#2d475d">EOF: query_id, join_id</text>
+<rect x="140.5" y="158.06" width="46" height="20.599999999999998" fill="#f8fbff"/>
+<text x="163.5" y="164.1" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.2" font-weight="400" fill="#2d475d">Batches 1..T</text>
+<text x="163.5" y="173.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.2" font-weight="400" fill="#2d475d">+ EOF(T)</text>
 <rect x="324.24609375" y="159.06" width="35.5078125" height="20.599999999999998" fill="#f8fbff"/>
 <text x="342" y="165.1" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">Normaliza</text>
 <text x="342" y="174.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">abstracts</text>
-<rect x="453.146875" y="158.06" width="57.70625" height="20.599999999999998" fill="#f8fbff"/>
-<text x="482" y="164.1" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">Pares únicos</text>
-<text x="482" y="173.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">Hash por palabra</text>
-<rect x="664.74296875" y="192.96" width="42.5140625" height="10.799999999999999" fill="#f8fbff"/>
-<text x="686" y="199.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">Datos / EOF</text>
-<rect x="838.6171875" y="182.35" width="52.765625" height="22.0" fill="#ffffff"/>
-<text x="865" y="188.75" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">Marca idiomas</text>
-<text x="865" y="199.25" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">y enviados</text>
-<rect x="928.28828125" y="330.93" width="107.4234375" height="24.799999999999997" fill="#f8fbff"/>
-<text x="982" y="338.05" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="8.5" font-weight="400" fill="#2d475d">Inglés ∩ francés, sin repetir</text>
-<text x="982" y="349.95" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="8.5" font-weight="400" fill="#2d475d">EOF tras T Tokenizers</text>
-<rect x="1058.35078125" y="437.844" width="26.2984375" height="20.04" fill="#ffffff"/>
-<text x="1071.5" y="443.74" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">K Joins</text>
-<text x="1071.5" y="453.26" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">K EOF</text>
-<rect x="669.15703125" y="510.1" width="196.1859375" height="11.5" fill="#fafcff"/>
-<text x="767.25" y="516.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">Envía resultados; espera ACK · Fin al cerrar las consultas</text>
+<rect x="452.5" y="152.96" width="59" height="29.6" fill="#f8fbff"/>
+<text x="482" y="159.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">Batch por shard</text>
+<text x="482" y="168.4" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">incluso vacío</text>
+<text x="482" y="177.8" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">hash por word</text>
+<rect x="663.0" y="187.86" width="46" height="20.6" fill="#f8fbff"/>
+<text x="686" y="193.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.2" font-weight="400" fill="#2d475d">Batches 1..T</text>
+<text x="686" y="203.7" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.2" font-weight="400" fill="#2d475d">+ EOF(T)</text>
+<rect x="824.0" y="182.35" width="82" height="22.0" fill="#ffffff"/>
+<text x="865" y="188.75" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">Marca idiomas,</text>
+<text x="865" y="199.25" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">watermark y enviados</text>
+<rect x="889" y="318.0" width="186" height="37" fill="#f8fbff"/>
+<text x="982" y="326.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">Resultados: join_id + batch_id</text>
+<text x="982" y="337.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">Cierra tras EOF(T) + batches 1..T</text>
+<text x="982" y="348.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">Luego EOF con join_id</text>
+<rect x="1046" y="436.8" width="51" height="22" fill="#ffffff"/>
+<text x="1071.5" y="443.3" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.2" font-weight="400" fill="#2d475d">Deduplica</text>
+<text x="1071.5" y="452.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.2" font-weight="400" fill="#2d475d">Fin: K EOF únicos</text>
+<rect x="715" y="510.1" width="104.5" height="11.5" fill="#fafcff"/>
+<text x="767.25" y="516.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">Envía resultados; espera ACK</text>
 <text x="36" y="670.0" text-anchor="start" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#627e99">TCP Handler y Collector pertenecen al mismo Gateway. Retorno: results_&lt;gatewayID&gt; → Collector → socket de la sesión.</text>
 </svg>

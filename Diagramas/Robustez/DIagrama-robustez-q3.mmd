@@ -4,12 +4,13 @@
 flowchart LR
     subgraph GROUP1["Q3 · estado de cada partición"]
     Q3(("Q3 Vocabulary<br/>Join · ×K"))
-    E3(("Presencias<br/>word → en / fr<br/>enviado: bool<br/>memoria<br/>por client_id"))
+    E3(("Presencias<br/>word → en / fr<br/>enviado: bool<br/>T + watermark<br/>por client_id"))
+    WAL["WAL + snapshot<br/>replay al reiniciar"]
     end
     subgraph GROUP3["Gateway ×G · retorno de resultados"]
     API(("Socket<br/>TCP/IP"))
     RX(("TCP Handler<br/>del Gateway<br/>client_id → socket"))
-    SESSION(("Sesiones<br/>client_id → socket<br/>EOF por réplica"))
+    SESSION(("Sesiones<br/>client_id → socket<br/>Q3: K EOF"))
     GW(("Gateway<br/>Collector"))
     end
     P(("Gateway<br/>×G"))
@@ -17,19 +18,20 @@ flowchart LR
     C(("Client<br/>destinatario"))
     TQ@{ shape: h-cyl, label: "abstracts<br/>url, language,<br/>date_modified, abstract<br/>1 cola · N consumidores" }
     VQ@{ shape: h-cyl, label: "vocabulary_&lt;k&gt;<br/>(word, language) únicos por lote<br/>K colas · fnv32a(word) % K" }
-    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>Q3: word<br/>type, client_id, query_id" }
-    P -->|"Lotes + EOF"| TQ
+    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>Q3: word, join_id, batch_id<br/>EOF: query_id, join_id" }
+    P -->|"Batches 1..T<br/>+ EOF(T)"| TQ
     TQ -->|"Normaliza<br/>abstracts"| T
-    T -->|"Pares únicos<br/>Hash por palabra"| VQ
-    VQ -->|"Datos / EOF"| Q3
-    Q3 ---|"Marca idiomas<br/>y enviados"| E3
-    Q3 -->|"Inglés ∩ francés, sin repetir<br/>EOF tras T Tokenizers"| RQ
-    RQ -->|"K Joins<br/>K EOF"| GW
+    T -->|"Batch por shard<br/>incluso vacío<br/>hash por word"| VQ
+    VQ -->|"Batches 1..T<br/>+ EOF(T)"| Q3
+    Q3 ---|"Marca idiomas,<br/>watermark y enviados"| E3
+    E3 --- WAL
+    Q3 -->|"Resultados: join_id + batch_id<br/>Cierra tras EOF(T) + batches 1..T<br/>Luego EOF con join_id"| RQ
+    RQ -->|"Deduplica<br/>Fin: K EOF únicos"| GW
     GW --- SESSION
     SESSION --- RX
     RX --- API
     API --> C
-    GW -->|"Envía resultados; espera ACK · Fin al cerrar las consultas"| API
+    GW -->|"Envía resultados; espera ACK"| API
     classDef control fill:#edf7f3,stroke:#438d78,color:#2d475d;
     class P,T,Q3,C,RX,GW control;
     classDef boundary fill:#eaf3fd,stroke:#368be6,color:#2d475d;
@@ -38,3 +40,5 @@ flowchart LR
     class E3,SESSION entity;
     classDef queue fill:#f0f1f9,stroke:#8582b4,color:#2d475d;
     class TQ,VQ,RQ queue;
+    classDef file fill:#fff7e9,stroke:#b88837,color:#2d475d;
+    class WAL file;
