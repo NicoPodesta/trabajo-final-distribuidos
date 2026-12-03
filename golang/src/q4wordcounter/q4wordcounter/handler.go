@@ -80,3 +80,20 @@ func (counter *WordCounter) apply(received update) (map[string]uint32, bool) {
 func (counter *WordCounter) discard(clientID string) {
 	delete(counter.clients, clientID)
 }
+
+func (counter *WordCounter) snapshot(clientID string) ([]byte, error) {
+	state := counter.clients[clientID]
+	if state == nil {
+		return nil, fmt.Errorf("snapshot of unknown client %s", clientID)
+	}
+	return state.marshal()
+}
+
+func (counter *WordCounter) restore(clientID string, data []byte) error {
+	state, err := unmarshalClientState(data)
+	if err != nil {
+		return fmt.Errorf("restoring client %s: %w", clientID, err)
+	}
+	counter.clients[clientID] = state
+	return nil
+}

@@ -36,18 +36,24 @@ func loadConfig() (q4wordcounter.WordCounterConfig, error) {
 		return q4wordcounter.WordCounterConfig{}, err
 	}
 
+	snapshotInterval, err := config.RequiredInt("Q4_SNAPSHOT_INTERVAL")
+	if err != nil {
+		return q4wordcounter.WordCounterConfig{}, err
+	}
+
 	prefetch, err := config.OptionalInt("Q4_WORD_COUNTER_PREFETCH", 1)
 	if err != nil {
 		return q4wordcounter.WordCounterConfig{}, err
 	}
 
 	return q4wordcounter.WordCounterConfig{
-		MOMHost:      momHost,
-		MOMPort:      momPort,
-		ID:           id,
-		DataDir:      dataDir,
-		TombstoneTTL: tombstoneTTL,
-		Prefetch:     prefetch,
+		MOMHost:          momHost,
+		MOMPort:          momPort,
+		ID:               id,
+		DataDir:          dataDir,
+		TombstoneTTL:     tombstoneTTL,
+		Prefetch:         prefetch,
+		SnapshotInterval: snapshotInterval,
 	}, nil
 }
 

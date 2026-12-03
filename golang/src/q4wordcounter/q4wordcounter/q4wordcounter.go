@@ -17,12 +17,13 @@ const (
 )
 
 type WordCounterConfig struct {
-	MOMHost      string
-	MOMPort      int
-	ID           int
-	DataDir      string
-	Prefetch     int
-	TombstoneTTL time.Duration
+	MOMHost          string
+	MOMPort          int
+	ID               int
+	DataDir          string
+	Prefetch         int
+	TombstoneTTL     time.Duration
+	SnapshotInterval int
 }
 
 type WordCounter struct {
@@ -61,11 +62,14 @@ func NewWordCounter(config WordCounterConfig, markError func(error)) (*WordCount
 		markError:         markError,
 	}
 	counter.stage, err = walstage.Open(config.DataDir, "q4 word counter", config.TombstoneTTL, walstage.Handlers[update, map[string]uint32]{
-		Decode:      counter.decode,
-		IsDuplicate: counter.isDuplicate,
-		Apply:       counter.apply,
-		Publish:     counter.publishPartialTop,
-		Discard:     counter.discard,
+		Decode:           counter.decode,
+		IsDuplicate:      counter.isDuplicate,
+		Apply:            counter.apply,
+		Publish:          counter.publishPartialTop,
+		Discard:          counter.discard,
+		SnapshotInterval: config.SnapshotInterval,
+		Snapshot:         counter.snapshot,
+		Restore:          counter.restore,
 	})
 	if err != nil {
 		conns.Close()
