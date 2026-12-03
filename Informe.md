@@ -93,8 +93,6 @@ Cada consulta publica sus resultados en `results_<gatewayID>`, con el `clientID`
 ![Diagrama de despliegue](Diagramas/Despliegue/Despliegue.png)
 *Figura 3 — Vista de despliegue del sistema.*
 
-<!-- TODO figura 3: rehacer. Muestra el EOF Coordinator y los exchanges *_control (ya no existen) y no tiene monitores ni réplicas de load balancer. -->
-
 Cada proceso corre en su propio contenedor Docker y se comunica con los demás solo por red, ya sea por RabbitMQ o por TCP. No hay memoria ni archivos compartidos entre etapas. Por eso el diagrama dibuja cada etapa como un contenedor independiente con su propio grupo de réplicas: se puede distribuir lo máximo posible, ubicando cada etapa en una máquina distinta o sumando réplicas sin tocar a las demás.
 
 El Compose se genera con `generar-compose.sh`, que recibe la cantidad de réplicas de cada etapa. La configuración de evaluación usa 3 clientes, 3 Load Balancers, 3 Gateways, 3 monitores, RabbitMQ y 3 réplicas de cada etapa, salvo el merger de Q4 y el aggregator de Q5, que son únicos.
@@ -265,8 +263,6 @@ Q2 se divide en dos etapas para no consultar Internet por artículos que no cump
 ![Diagrama de secuencia de Q2](Diagramas/secuencia/secuencia%20q2-entrega-imagen-chunks.png)
 *Figura 9 — Secuencia de descarga y entrega fragmentada por chunks en Q2 (fuente en [secuencia q2-entrega-imagen-chunks.puml](Diagramas/secuencia/secuencia%20q2-entrega-imagen-chunks.puml)).*
 
-<!-- TODO figura 9 (Q2, secuencia): reemplazar el "EOF de imagen" por el fragmento marcado `last`; el cierre de una imagen no es un EOF. -->
-
 ### 3.5. Tokenizer
 
 * **Qué hace:** normaliza el abstract de cada artículo y, por cada batch, publica las cuatro salidas que alimentan Q3, Q4 y Q5.
@@ -386,8 +382,6 @@ Q5 compara dos grupos de artículos que llegan por caminos separados: los de has
 
 ![Diagrama de secuencia de Q5](Diagramas/secuencia/secuencia%20q5-promedio.png)
 *Figura 14 — Convergencia del cálculo del promedio global y el filtrado de recientes en Q5 (fuente en [secuencia q5-promedio.puml](Diagramas/secuencia/secuencia%20q5-promedio.puml)).*
-
-<!-- TODO figura 14 (Q5, secuencia): sacar "EOF(Q5)" y "al recibir el promedio Y el EOF de recientes se completa la consulta"; el cierre lo hace el Gateway al ver los T batches. -->
 
 ---
 
