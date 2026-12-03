@@ -527,13 +527,13 @@ Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher) lo pierden si el 
     1. Si tiene tombstone (4.8), se borra su WAL.
     2. Si no, se carga el último snapshot, si existe, y se reaplican los registros del log. Un registro cortado al final por la caída se descarta y el archivo se trunca ahí.
     3. Si el log tiene `EMITIDO`, solo falta limpiar. Si la consulta había cerrado pero no hay `EMITIDO`, se vuelve a publicar el resultado: puede llegar dos veces, y quien lo recibe lo descarta por su `batch_id`.
-  * **Snapshot:** cada 100 registros de un cliente (`Q4_SNAPSHOT_INTERVAL` y `Q5_SNAPSHOT_INTERVAL`), la etapa guarda una foto de su estado en JSON y empieza un log nuevo. Cada par de foto y log lleva un número de generación. El orden evita dejar el estado inconsistente si el contenedor cae en el medio:
+  * **Snapshot:** cada cierta cantidad de entradas de un cliente (`Q3_SNAPSHOT_INTERVAL`, `Q4_SNAPSHOT_INTERVAL` y `Q5_SNAPSHOT_INTERVAL`), la etapa guarda una foto de su estado en JSON y empieza un log nuevo. En el compose generado el intervalo es 1000 para Q3 y 100 para Q4 y Q5. Cada par de foto y log lleva un número de generación. El orden evita dejar el estado inconsistente si el contenedor cae en el medio:
     1. Escribe la foto en un archivo temporal y lo sincroniza a disco.
     2. Crea el log de la generación siguiente, vacío.
     3. Renombra el archivo temporal a su nombre definitivo. El renombrado es atómico: es el momento en que la nueva generación pasa a existir.
     4. Borra la generación anterior.
 
-    Al recuperar se usa la generación más alta que tenga su foto completa. Si la caída ocurre antes del renombrado, queda en uso la generación anterior, con su log íntegro. Lo usan solo el Q4 Word Counter y el Q5 Avg Partial, que reciben un registro por batch del cliente.
+    Al recuperar se usa la generación más alta que tenga su foto completa. Si la caída ocurre antes del renombrado, queda en uso la generación anterior, con su log íntegro. Lo usan Q3 Vocabulary Join, Q4 Word Counter y Q5 Avg Partial, que reciben un registro por batch del cliente.
 * **Qué guarda cada etapa:**
 
 | Etapa | Qué registra el WAL | Al recuperar |
@@ -542,13 +542,13 @@ Las etapas que acumulan estado (Q3, Q4, Q5 y el Image Fetcher) lo pierden si el 
 | Q4 Top 20 Merger | El top de cada shard | Reaplica y publica el top global si ya tenía los `K` |
 | Q5 Avg Partial | Cada batch recibido tal cual. Snapshot: suma, cantidad, marca de agua y total | Igual que el Q4 Word Counter |
 | Q5 Avg Aggregator | El parcial de cada shard | Reaplica y publica el promedio si ya tenía los `K` |
-| Q3 Vocabulary Join | Cada batch de vocabulario recibido, cada resultado confirmado y el EOF confirmado | Reconstruye el vocabulario y republica solo lo que no estaba confirmado |
+| Q3 Vocabulary Join | Cada batch de vocabulario recibido, cada resultado confirmado y el EOF confirmado. Snapshot: vocabulario, palabras ya enviadas, marca de agua y total | Carga el snapshot, reaplica el tail y republica solo lo que no estaba confirmado |
 | Q5 Filter | Los artículos retenidos, el promedio y la marca de "drenado" | Si había promedio y no había terminado de drenar, lo termina |
 | Image Fetcher | El identificador de cada pedido cuyo resultado se publicó y confirmó. Las imágenes completas quedan en disco | No vuelve a descargar lo que ya publicó |
 | Gateway | Apertura y cierre de cada sesión | Publica `ABORT` de las sesiones que quedaron abiertas (4.8) |
 
 * **Límites:**
-  * El log crece con la cantidad de batches. Con un dataset de 8 GB de entrada, el log de cada Q4 Word Counter llegaría al orden de 1 GB, y recuperar sería releerlo y decodificarlo entero. Con snapshot se carga la foto y se releen como máximo 100 registros.
+  * El log crece con la cantidad de batches. Con un dataset de 8 GB de entrada, el log de cada Q4 Word Counter llegaría al orden de 1 GB, y recuperar sería releerlo y decodificarlo entero. Con snapshot se carga la foto y se releen como máximo 100 entradas en Q4/Q5 o 1000 en Q3.
   * Las demás etapas no usan snapshot: su log es chico o una foto repetiría su contenido.
 * **Alternativas descartadas:**
   * *Guardar el estado completo después de cada mensaje:* en Q3 habría que reescribir todo el vocabulario acumulado en cada batch.

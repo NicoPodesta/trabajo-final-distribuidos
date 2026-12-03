@@ -577,6 +577,7 @@ services:
     - MOM_PORT=5672
     - Q3_JOIN_ID=0
     - Q3_JOIN_PREFETCH=20
+    - Q3_SNAPSHOT_INTERVAL=1000
     - HEALTH_PORT=9090
     - DATA_DIR=/data
     - TOMBSTONE_TTL=1h
@@ -597,6 +598,7 @@ services:
     - MOM_PORT=5672
     - Q3_JOIN_ID=1
     - Q3_JOIN_PREFETCH=20
+    - Q3_SNAPSHOT_INTERVAL=1000
     - HEALTH_PORT=9090
     - DATA_DIR=/data
     - TOMBSTONE_TTL=1h
@@ -617,6 +619,7 @@ services:
     - MOM_PORT=5672
     - Q3_JOIN_ID=2
     - Q3_JOIN_PREFETCH=20
+    - Q3_SNAPSHOT_INTERVAL=1000
     - HEALTH_PORT=9090
     - DATA_DIR=/data
     - TOMBSTONE_TTL=1h

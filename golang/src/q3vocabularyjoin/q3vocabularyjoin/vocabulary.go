@@ -159,7 +159,7 @@ func (join *VocabularyJoin) addVocabulary(msg middleware.Message, clientID strin
 		return err
 	}
 	state.applyBatch(batchID, records)
-	return join.flushAndFinish(clientID, state)
+	return join.finishInput(clientID, state, log)
 }
 
 func (join *VocabularyJoin) handleEndOfInput(msg middleware.Message, clientID string, totalBatches uint64) error {
@@ -181,7 +181,17 @@ func (join *VocabularyJoin) handleEndOfInput(msg middleware.Message, clientID st
 	if err := state.setTotal(totalBatches); err != nil {
 		return err
 	}
-	return join.flushAndFinish(clientID, state)
+	return join.finishInput(clientID, state, log)
+}
+
+func (join *VocabularyJoin) finishInput(clientID string, state *clientVocabulary, log *wal.Log) error {
+	if err := join.flushAndFinish(clientID, state); err != nil {
+		return err
+	}
+	if _, active := join.clients[clientID]; !active {
+		return nil
+	}
+	return join.maybeSnapshot(clientID, state, log)
 }
 
 func (join *VocabularyJoin) flushAndFinish(clientID string, state *clientVocabulary) error {
@@ -248,6 +258,7 @@ func (join *VocabularyJoin) forgetLocked(clientID string) error {
 		return fmt.Errorf("persisting Q3 tombstone of client %q: %w", clientID, err)
 	}
 	delete(join.clients, clientID)
+	delete(join.inputsSinceSnapshot, clientID)
 	if err := join.outputStore.Remove(clientID); err != nil {
 		return fmt.Errorf("removing Q3 WAL of client %q: %w", clientID, err)
 	}
@@ -271,8 +282,22 @@ func (join *VocabularyJoin) recover() error {
 		state := newClientVocabulary()
 		join.clients[clientID] = state
 		records := 0
-		_, err := join.outputStore.Log(clientID, func(record wal.Record) error {
+		tailInputs := 0
+		hasSnapshot := false
+		_, err := join.outputStore.OpenLog(clientID, func(data []byte) error {
+			restored, err := unmarshalClientVocabulary(data)
+			if err != nil {
+				return err
+			}
+			state = restored
+			join.clients[clientID] = restored
+			hasSnapshot = true
+			return nil
+		}, func(record wal.Record) error {
 			records++
+			if record.Kind == kindQ3Input {
+				tailInputs++
+			}
 			if state.eofConfirmed {
 				return fmt.Errorf("record %d appears after Q3 EOF_CONFIRMED", records)
 			}
@@ -295,7 +320,10 @@ func (join *VocabularyJoin) recover() error {
 			return fmt.Errorf("recovering Q3 client %q: %w", clientID, err)
 		}
 		_, active := join.clients[clientID]
-		slog.Info("Recovered Q3 client from WAL", "clientID", clientID, "records", records,
+		if active {
+			join.inputsSinceSnapshot[clientID] = tailInputs
+		}
+		slog.Info("Recovered Q3 client from WAL", "clientID", clientID, "snapshot", hasSnapshot, "records", records,
 			"pendingResults", pending, "finished", !active)
 	}
 	return nil

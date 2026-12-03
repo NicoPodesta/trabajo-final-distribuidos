@@ -46,13 +46,18 @@ func loadConfig() (q3vocabularyjoin.VocabularyJoinConfig, error) {
 	if err != nil {
 		return q3vocabularyjoin.VocabularyJoinConfig{}, err
 	}
+	snapshotInterval, err := config.RequiredInt("Q3_SNAPSHOT_INTERVAL")
+	if err != nil {
+		return q3vocabularyjoin.VocabularyJoinConfig{}, err
+	}
 	return q3vocabularyjoin.VocabularyJoinConfig{
-		MOMHost:      momHost,
-		MOMPort:      momPort,
-		DataDir:      dataDir,
-		TombstoneTTL: tombstoneTTL,
-		JoinID:       joinID,
-		Prefetch:     prefetch,
+		MOMHost:          momHost,
+		MOMPort:          momPort,
+		DataDir:          dataDir,
+		TombstoneTTL:     tombstoneTTL,
+		JoinID:           joinID,
+		Prefetch:         prefetch,
+		SnapshotInterval: snapshotInterval,
 	}, nil
 }
 

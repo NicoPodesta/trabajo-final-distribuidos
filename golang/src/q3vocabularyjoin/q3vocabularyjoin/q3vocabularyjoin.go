@@ -24,12 +24,13 @@ const (
 )
 
 type VocabularyJoinConfig struct {
-	MOMHost      string
-	MOMPort      int
-	DataDir      string
-	TombstoneTTL time.Duration
-	JoinID       int
-	Prefetch     int
+	MOMHost          string
+	MOMPort          int
+	DataDir          string
+	TombstoneTTL     time.Duration
+	JoinID           int
+	Prefetch         int
+	SnapshotInterval int
 }
 
 type q3ResultPublisher interface {
@@ -38,16 +39,18 @@ type q3ResultPublisher interface {
 }
 
 type VocabularyJoin struct {
-	settings         middleware.ConnSettings
-	vocabularyQueue  middleware.Middleware
-	queueName        string
-	joinID           int
-	resultsPublisher q3ResultPublisher
-	outputStore      *wal.Store
-	tombstones       *tombstone.Set
-	clients          map[string]*clientVocabulary
-	mu               sync.Mutex
-	markError        func(error)
+	settings            middleware.ConnSettings
+	vocabularyQueue     middleware.Middleware
+	queueName           string
+	joinID              int
+	resultsPublisher    q3ResultPublisher
+	outputStore         *wal.Store
+	tombstones          *tombstone.Set
+	clients             map[string]*clientVocabulary
+	inputsSinceSnapshot map[string]int
+	snapshotInterval    int
+	mu                  sync.Mutex
+	markError           func(error)
 }
 
 func NewVocabularyJoin(config VocabularyJoinConfig, markError func(error)) (*VocabularyJoin, error) {
@@ -75,15 +78,17 @@ func NewVocabularyJoin(config VocabularyJoinConfig, markError func(error)) (*Voc
 		return nil, err
 	}
 	return &VocabularyJoin{
-		settings:         settings,
-		vocabularyQueue:  queue,
-		queueName:        queueName,
-		joinID:           config.JoinID,
-		resultsPublisher: resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout),
-		outputStore:      outputStore,
-		tombstones:       tombstones,
-		clients:          make(map[string]*clientVocabulary),
-		markError:        markError,
+		settings:            settings,
+		vocabularyQueue:     queue,
+		queueName:           queueName,
+		joinID:              config.JoinID,
+		resultsPublisher:    resultpublisher.NewConfirmed(settings, middleware.DefaultConfirmTimeout),
+		outputStore:         outputStore,
+		tombstones:          tombstones,
+		clients:             make(map[string]*clientVocabulary),
+		inputsSinceSnapshot: make(map[string]int),
+		snapshotInterval:    config.SnapshotInterval,
+		markError:           markError,
 	}, nil
 }
 
