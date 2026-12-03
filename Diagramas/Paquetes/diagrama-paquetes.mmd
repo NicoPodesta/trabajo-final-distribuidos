@@ -9,25 +9,25 @@ config:
     lineColor: '#687b91'
   flowchart:
     curve: linear
-    nodeSpacing: 24
-    rankSpacing: 55
+    nodeSpacing: 22
+    rankSpacing: 50
     subGraphTitleMargin:
       top: 12
-      bottom: 24
+      bottom: 22
 ---
 %% Vista lógica de los paquetes de golang/src.
 %% Q1, Q2, Q3, Q4 y Q5 agrupan los paquetes de cada consulta.
 %% Las flechas punteadas indican dependencias de código, no flujo de mensajes.
 %% Las dependencias desde un grupo resumen la unión de sus importaciones:
 %% cada componente usa solamente los paquetes compartidos que necesita.
-%% Gateway contiene sesiones y collector; no son paquetes separados.
-%% Los temporales de Q2 son locales; Q5 contiene el subpaquete pending.
+%% Gateway contiene sesiones, collector y registro de sesiones; no son paquetes separados.
 flowchart LR
     subgraph APPS["Aplicaciones"]
         direction TB
         CLIENT["«package» Cliente<br/>Parquet, TCP y resultados"]
         LB["«package» Load Balancer<br/>Asignación de Gateways"]
-        GW["«package» Gateway<br/>Sesiones y collector"]
+        GW["«package» Gateway<br/>Sesiones, collector y WAL"]
+        MON["«package» Monitor<br/>Bully, healthcheck y Docker"]
         TOK["«package» Tokenizer<br/>Limpieza y particionado"]
         subgraph QUERIES["Consultas · agrupaciones lógicas"]
             direction TB
@@ -42,29 +42,46 @@ flowchart LR
     subgraph COMMON["Paquetes compartidos · common"]
         direction TB
         subgraph SUPPORT["Soporte de ejecución"]
+            direction LR
+            HC["«package» healthcheck<br/>Ping / Pong UDP"]
             CFG["«package» config<br/>Configuración"]
             LOG["«package» logger<br/>Logs"]
             SHUT["«package» shutdown<br/>Cierre de procesos"]
         end
-        subgraph COMMS["Comunicación y finalización"]
-            EXT["«package» messageprotocol.external<br/>TCP binario"]
+        subgraph FT["Tolerancia a fallas y estado"]
+            direction LR
+            WALSTAGE["«package» walstage<br/>Flujo WAL y confirms"]
+            TOMB["«package» tombstone<br/>Lápidas de sesión"]
+            WAL["«package» wal<br/>Log en disco y snapshots"]
+            WM["«package» watermark<br/>Marca de agua y dedup"]
+            SHARD["«package» batchshard<br/>Reparto batch_id mod K"]
+        end
+        subgraph COMMS["Comunicación y mensajería"]
+            direction LR
             PUB["«package» resultpublisher<br/>Envío al Gateway"]
-            EOF["«package» eofcoordinator<br/>Barrera por lotes"]
-            COUNT["«package» eofcounter<br/>Conteo de cierres"]
+            CTRL["«package» control<br/>Avisos COMPLETE / ABORT"]
             INT["«package» messageprotocol.inner<br/>JSON interno"]
-            MW["«package» middleware<br/>Colas y exchanges RabbitMQ"]
+            MW["«package» middleware<br/>Colas, exchanges y confirms"]
+            EXT["«package» messageprotocol.external<br/>TCP binario"]
         end
         subgraph DATA["Contratos de datos"]
-            ART["«package» article<br/>Artículos"]
+            direction TB
             RES["«package» result<br/>Resultados y chunks"]
+            ART["«package» article<br/>Artículos"]
         end
+        HC -.-> CFG
+        TOMB -.-> WAL
+        WALSTAGE -.-> TOMB
+        WALSTAGE -.-> WAL
+        WALSTAGE -.-> MW
         PUB -.-> INT
         PUB -.-> MW
-        EOF -.-> MW
+        CTRL -.-> INT
+        CTRL -.-> MW
         INT -.-> MW
         INT -.-> RES
-        EXT -.-> ART
         EXT -.-> RES
+        EXT -.-> ART
     end
 
     APPS -.->|"usa según el componente"| COMMON
@@ -72,12 +89,14 @@ flowchart LR
     classDef app fill:#f3f7fc,stroke:#5b7395,color:#233b5a;
     classDef query fill:#edf7f3,stroke:#438d78,color:#244f43;
     classDef communication fill:#eef0f8,stroke:#707796,color:#3c4365;
+    classDef ft fill:#fdf2ec,stroke:#c47a52,color:#5a331d;
     classDef support fill:#f6f6f6,stroke:#8a939e,color:#414c59;
     classDef data fill:#fff5dc,stroke:#b18a39,color:#6b5122;
     classDef client fill:#e3f1ff,stroke:#2463a0,stroke-width:3px,color:#183f68;
     class CLIENT client;
-    class LB,GW,TOK app;
+    class LB,GW,MON,TOK app;
     class Q1,Q2,Q3,Q4,Q5 query;
-    class EXT,INT,PUB,EOF,COUNT,MW communication;
-    class CFG,LOG,SHUT support;
+    class EXT,INT,PUB,CTRL,MW communication;
+    class WALSTAGE,WAL,TOMB,WM,SHARD ft;
+    class CFG,LOG,SHUT,HC support;
     class ART,RES data;

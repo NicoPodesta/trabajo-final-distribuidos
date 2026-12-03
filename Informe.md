@@ -102,8 +102,6 @@ El Compose se genera con `generar-compose.sh`, que recibe la cantidad de réplic
 ![Diagrama de paquetes](Diagramas/Paquetes/diagrama-paquetes..png)
 *Figura 4 — Dependencias entre paquetes (fuente editable en [diagrama-paquetes.mmd](Diagramas/Paquetes/diagrama-paquetes.mmd)).*
 
-<!-- TODO figura 4: sacar eofcoordinator y eofcounter (eliminados); agregar wal, walstage, watermark, batchshard, control, tombstone, healthcheck y monitor. -->
-
 Cada componente es un ejecutable propio bajo `golang/src/`. Lo que comparten está en `golang/src/common/`:
 
 * `config`, `logger`, `shutdown`: el arranque y el cierre de cualquier proceso. Leen las variables de entorno, fijan el nivel de log (`LOG_LEVEL`) y cierran de forma ordenada ante `SIGTERM`.
