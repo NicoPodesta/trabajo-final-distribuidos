@@ -448,6 +448,8 @@ Para detectar y reiniciar contenedores caídos se implementaron los monitores: c
   * Docker se usa solo para reiniciar. Que un contenedor esté vivo lo decide la respuesta al `PING`, no Docker.
 * **Configuración:**
   * `TARGETS`: lista de contenedores que vigila el monitor.
+  * `CHECK_INTERVAL_MS` (1000): intervalo entre pings.
+  * `PING_TIMEOUT_MS` (500): tiempo que se espera el `PONG` antes de contar el ping como perdido.
   * `MAX_MISSED_PINGS` (5): cantidad de pings seguidos sin respuesta antes de reiniciar un contenedor.
   * `RESTART_COOLDOWN_SEC` (8): segundos que se espera antes de volver a reiniciar el mismo contenedor, para darle tiempo a arrancar.
   * `STARTUP_GRACE_SEC` (5): segundos que espera un monitor, después de convertirse en líder, antes de empezar a hacer pings.
@@ -458,18 +460,53 @@ Para detectar y reiniciar contenedores caídos se implementaron los monitores: c
   * *Responder `NOK` ante un error:* el monitor ya cuenta como fallida cualquier respuesta distinta de `PONG`, así que daría lo mismo. Se decidió dejar de responder, que es más simple.
 * **Implementación:** el responder de cada contenedor está en `common/healthcheck`. Los pings, los umbrales y el reinicio están en `monitor/monitor`, en `healthchecker.go` y `docker_restarter.go`.
 
-<!-- TODO: lo que sigue es texto viejo, se reordena en 4.4 a 4.11 según el esqueleto (Bully; identidad del batch y deduplicación; cierre por identidad; WAL y snapshot; confirms y ACK al final; ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: deadlock sin error en detección y reinicio; panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
+### 4.4. Elección de líder (Bully)
 
-### Pendiente A. Cierre de consultas por `batch_id` y deduplicación
+Solo un monitor puede hacer los pings y reiniciar contenedores en un momento dado. Si lo hicieran todos, varios reiniciarían el mismo contenedor a la vez. Y si hubiera un único monitor, su caída dejaría al sistema sin reinicios. Por eso hay varios monitores que eligen un líder con Bully, implementado por nosotros.
 
-<!-- TODO: reescribir como fichas de mecanismo (cierre por identidad; identidad del batch y deduplicación). -->
+* **Falla que resuelve:** que el monitor caiga y nadie reinicie nada, o que varios monitores reinicien a la vez el mismo contenedor.
+* **Cómo funciona:**
+  * Cada monitor tiene un ID fijo (`MONITOR_ID`) y conoce a los demás (`PEERS`). Siempre lidera el de ID mayor que esté vivo.
+  * Se comunican por TCP, en el puerto 9091, con los mensajes `ELECTION`, `OK` y `COORDINATOR` del algoritmo, y un `HEARTBEAT` que el líder envía periódicamente. Cada mensaje ocupa 8 bytes: el tipo y el ID de quien lo envía, de 4 bytes cada uno.
+  * Un monitor inicia una elección cuando arranca, cuando deja de recibir `HEARTBEAT` del líder o cuando recibe uno de un líder de ID menor al suyo. Por eso un monitor de ID mayor que vuelve a levantarse le toma el liderazgo al actual.
+  * El líder incluye a los demás monitores entre los contenedores que vigila, así que reinicia a uno caído, incluso al líder anterior.
+* **Configuración:**
+  * Intervalo entre `HEARTBEAT` (1 s).
+  * Tiempo sin `HEARTBEAT` para dar por caído al líder (3 s).
+  * Tiempos de espera de la elección: 1,5 s por un `OK` antes de proclamarse líder, y 3 s por el `COORDINATOR` después de recibir un `OK`. Si no llega, empieza otra elección.
+* **Límites:** durante una elección, que dura unos pocos segundos, nadie hace pings. Si dos monitores se creyeran líderes a la vez, lo peor que pasa es que un contenedor se reinicie dos veces.
+* **Alternativas descartadas:** *anillo*, que con tres nodos no aporta nada y hay que rearmarlo cada vez que uno cae.
+* **Implementación:** la máquina de estados de la elección está en `monitor/monitor/bully.go` y el formato de los mensajes en `bully_protocol.go`.
 
-En lugar de coordinar el cierre con barreras entre réplicas de una misma etapa, aprovechamos el mismo id correlativo (`batch_id` `1..T`) que usamos para deduplicar:
+### 4.5. Identidad del batch: deduplicación y cierre
 
-* El Gateway numera cada batch de entrada de `1` a `T` y, al recibir `EndOfRecords`, conoce el total exacto `total_batches = T`.
-* Cada etapa intermedia emite **exactamente un mensaje por cada `batch_id` recibido** (incluso si el resultado filtrado quedó vacío).
-* Quien cierra la consulta o partición (el Gateway o un worker stateful) solo necesita conocer `T` y llevar registro de los `batch_id`s procesados (mediante `batchTracker` o `common/watermark`). En cuanto completó todos los `1..T`, cierra sin importar si el EOF arribó antes que un batch retrasado ni si algún batch llegó repetido.
-* Gracias a esto, las réplicas de una misma etapa stateless no necesitan coordinarse entre sí para cerrar: cuando una réplica de `tokenizer` recibe `AbstractsEOF(total_batches)` de la cola `abstracts`, reenvía ese EOF con `total_batches` a todos los shards de Q3, Q4 y Q5 (esperando *publisher confirms* antes de hacer `ack`). Si otro `tokenizer` todavía tiene un batch en proceso de envío, los shards igual esperan a completar `1..T` antes de cerrar.
+Para reconocer un batch repetido, cada batch necesita una identidad. La asigna el Gateway: recibe todos los batches de un cliente por una sola conexión y en orden, así que es el único punto del sistema que puede numerarlos de forma consecutiva sin coordinarse con nadie. Una réplica de otra etapa solo ve una parte de los batches y puede reiniciarse, así que no podría. Ese número, el `batch_id`, viaja en todos los mensajes y se usa para descartar repetidos y para saber cuándo terminó una consulta.
+
+* **Falla que resuelve:** cualquier etapa puede caer después de publicar su salida y antes de confirmar la entrada (`ACK`). RabbitMQ entonces reentrega esa entrada, otra réplica la reprocesa, y las etapas siguientes reciben el mismo batch dos veces. Sin identidad no pueden distinguir un repetido de un batch nuevo.
+  * Las etapas que acumulan (Q3, Q4 y Q5) contarían dos veces lo mismo. Por ejemplo, el Q4 Word Counter sumaría dos veces las palabras de un batch.
+  * El Gateway enviaría resultados repetidos al cliente.
+  * El cierre también se afecta: un EOF repetido, o que llega antes que un batch demorado, podría dar por terminada la consulta con datos incompletos.
+* **Cómo funciona:**
+  * **Identidad:**
+    * El Gateway numera de 1 a `T` los batches de cada cliente. Cuando el cliente envía `EndOfRecords`, que indica que terminó de mandar artículos, el Gateway ya conoce `T`. Para que las etapas de Q3, Q4 y Q5 lo conozcan, publica un EOF con ese total en `abstracts`, la cola que consume el Tokenizer, y el Tokenizer lo reenvía a esas etapas. Q1 y Q2 no lo necesitan: el Gateway las cierra por su cuenta con `T`.
+    * Cada etapa publica un mensaje por cada `batch_id` que recibe, aunque quede vacío, y conserva el `batch_id` original. Reprocesar un batch produce los mismos mensajes con los mismos `batch_id`.
+  * **Deduplicación:**
+    * Cada etapa con estado guarda, por cliente, una *marca de agua*: el menor `batch_id` que todavía no vio y el conjunto de los mayores que sí vio. Un batch con `batch_id` menor que la marca o ya incluido en el conjunto es un repetido y se descarta. Los IDs son consecutivos justamente para esto: con IDs arbitrarios habría que guardar cada ID visto, y el estado crecería con la cantidad de batches.
+    * Se deduplica donde convergen todas las copias de un batch: los shards de Q3, Q4 y Q5, el Q4 Top 20 Merger, el Q5 Avg Aggregator y el Gateway, antes de entregar al cliente. Las etapas sin estado no deduplican, solo propagan el `batch_id`.
+    * En las colas con afinidad, `batch_id mod K` decide el shard. Cada shard recibe siempre los mismos batches (por ejemplo el shard 1, con `K = 3`, los 1, 4, 7…), así que puede aplicar su marca de agua y calcular cuántos le tocan hasta `T`.
+  * **Cierre:** se cierra una consulta cuando se conoce `T` y se vieron todos los `batch_id` de 1 a `T`, sin importar el orden de llegada ni si alguno llegó repetido. Las réplicas no se coordinan entre sí para esto: el Tokenizer, por ejemplo, reenvía el EOF a los shards tal como lo recibe. Cada consulta cierra así:
+    * Q1: el Gateway, cuando recibió los `T` batches.
+    * Q2: el Gateway, cuando recibió el manifiesto de cada batch y todas las imágenes que declaran.
+    * Q3: cada Q3 Vocabulary Join cierra al ver su parte de `1..T` y envía su EOF. El Gateway cierra cuando llegaron los de los `K` joins.
+    * Q4: cada Q4 Word Counter cierra al ver su parte y publica su top. El Q4 Top 20 Merger cierra cuando tiene el de los `K` shards y envía el EOF.
+    * Q5: cada Q5 Avg Partial cierra al ver su parte y publica su suma y su cantidad. El Q5 Avg Aggregator calcula el promedio cuando tiene los de los `K` shards. El Gateway cierra Q5 cuando recibió los `T` batches que publican los Q5 Filter.
+* **Límites:** cada etapa tiene que producir, para un mismo batch de entrada, los mismos mensajes con los mismos `batch_id`. Eso implica no depender de un contador propio ni del orden de llegada: el Tokenizer, por ejemplo, calcula a qué shard va cada palabra a partir del contenido. Si usara un contador de la réplica, un reproceso generaría otro ID y el repetido pasaría por nuevo.
+* **Alternativas descartadas:**
+  * *IDs aleatorios o contadores por réplica:* un reproceso generaría otro ID, así que el repetido no se detectaría. Además, sin IDs consecutivos no hay marca de agua.
+  * *Deduplicar solo en el Gateway:* Q4 y Q5 ya habrían sumado el duplicado.
+* **Implementación:** `common/watermark` (marca de agua), `common/batchshard` (reparto `batch_id mod K`) y `batchTracker` en el Gateway.
+
+<!-- TODO: lo que sigue es texto viejo, se reordena en 4.6 a 4.10 según el esqueleto (WAL y snapshot; confirms y ACK al final; ABORT/COMPLETE y tombstones; caída de cliente y Gateway; mensajes inválidos y apagado ordenado). Límites a ubicar: panic con mensaje válido (loop de reinicios) en mensajes inválidos; la pérdida del volumen del Gateway deja sesiones sin limpiar. -->
 
 <!-- NOTAS desde Q1, para la sección 4: (1) el filter no tiene WAL: solo tombstones persistentes (`tombstones.log`) y escucha su cola de control `q1_filter_<id>` para ABORT/COMPLETE. (2) Publica los resultados con publisher confirms antes de hacer ACK. (3) Ignora el EOF "legacy" que pudiera llegar por `article_dates`. (4) El gateway deduplica los resultados de Q1 por `batch_id` con `batchTracker` y cierra al completar 1..T. -->
 
@@ -499,15 +536,6 @@ Para evitar que queden archivos o estructuras en RAM cuando una consulta termina
 
 1. **Exchange fanout de control (`common/control`):** cuando una sesión del Gateway finaliza (ya sea por completar las cinco consultas o por corte/reinicio), el Gateway publica `COMPLETE` o `ABORT` con el `clientID` en un exchange fanout con *publisher confirms*. Cada réplica de cada filtro y worker stateful tiene su propia cola con nombre bindeada a ese exchange (predeclarada desde el Gateway para que no se pierdan avisos si una réplica estaba reiniciando), garantizando que el aviso llegue a **todas** las réplicas.
 2. **Tombstone persistentes (`common/tombstone`):** al recibir `COMPLETE` o `ABORT` (o al emitir su salida final), cada worker persiste el `clientID` en `tombstones.log` (con `fsync`), libera la memoria de ese cliente y borra el directorio de su WAL en disco (en `q2_image_fetcher`, además, cancela descargas HTTP en curso y limpia la caché de esa sesión). Si luego arriba un mensaje rezagado o reentregado de ese `clientID` desde RabbitMQ, la tombstone hace que se descarte inmediatamente sin recrear estado ni WAL. Las tombstones expiran por TTL (`TOMBSTONE_TTL=1h`) y se compactan automáticamente para acotar el tamaño del archivo.
-
-### Pendiente D. Detección de fallas, algoritmo Bully y reinicio automático
-
-Para detectar y reiniciar procesos caídos, desplegamos un grupo de monitores:
-
-* **Desacoplamiento del plano de datos:** los monitores corren en contenedores livianos propios, separados de los workers para que la carga de procesamiento no interfiera con el monitoreo ni el consenso.
-* **Verificación activa por UDP (`common/healthcheck`):** todos los servicios monitoreados (workers, tokenizers, gateways, load balancers y los propios monitores) exponen un responder UDP en el puerto `9090`. Ante cada `PING` con *nonce* único del monitor líder, responden `PONG` con el mismo *nonce* solo si están sanos. Si un worker sufre un error interno irrecuperable (por ejemplo, falla persistente en el WAL o publicación), invoca `healthcheck.MarkError(err)` para dejar de responder y forzar su reinicio limpio.
-* **Consenso de líder propio (Bully sobre TCP):** para evitar que varios monitores reinicien simultáneamente al mismo nodo, los monitores ejecutan **Bully** (`golang/src/monitor/monitor/bully.go`) sobre conexiones TCP cortas con un protocolo binario de 8 bytes (`[uint32 msgType][uint32 fromID]`: `ELECTION`, `OK`, `COORDINATOR` y `HEARTBEAT`). Siempre lidera el monitor vivo con mayor `MONITOR_ID`, gestionado con una máquina de estados de timer único (`stateFollower`, `stateWaitingOK`, `stateWaitingCoordinator`, `stateLeader`) que ignora mensajes de coordinadores con ID menor al líder vigente para evitar oscilaciones al arrancar. Solo el líder activo enciende su `HealthChecker` (`OnBecomeLeader` / `OnStepDown`).
-* **Monitoreo mutuo y Docker-in-Docker acotado:** el líder incorpora automáticamente a sus monitores pares (`PEERS`) como objetivos del `HealthChecker`, de forma que si cae un monitor (incluso el líder anterior), el nuevo líder lo reinicia y al volver se reincorpora a la elección. Cuando un servicio acumula `MAX_MISSED_PINGS = 5` fallos consecutivos (1 ping/s, timeout `500 ms`), `DockerRestarter` envía un único HTTP `POST /containers/<nombre>/restart?t=1` por `/var/run/docker.sock`, respetando un *cooldown* de `8 s` por contenedor y una ventana de gracia de `5 s` al asumir liderazgo. En ningún momento se consulta Docker para decidir si un proceso está vivo.
 
 ### Pendiente E. Apagado ordenado (`Graceful Shutdown`)
 
