@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,16 +14,22 @@ import (
 const (
 	kindSessionOpened byte = 1
 	kindSessionClosed byte = 2
+
+	compactMinRecords = 100
 )
 
 type openSessions struct {
-	mu   sync.Mutex
-	path string
-	log  *wal.Log
-	open map[string]struct{}
+	mu      sync.Mutex
+	path    string
+	log     *wal.Log
+	open    map[string]struct{}
+	records int
 }
 
 func openSessionsFile(path string) (*openSessions, error) {
+	if err := os.Remove(path + ".tmp"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("removing %q: %w", path+".tmp", err)
+	}
 	sessions := &openSessions{path: path, open: make(map[string]struct{})}
 	var records int
 	log, err := wal.OpenFile(path, func(record wal.Record) error {
@@ -41,6 +48,7 @@ func openSessionsFile(path string) (*openSessions, error) {
 		return nil, err
 	}
 	sessions.log = log
+	sessions.records = records
 	return sessions, nil
 }
 
@@ -51,6 +59,7 @@ func (sessions *openSessions) opened(clientID string) error {
 		return err
 	}
 	sessions.open[clientID] = struct{}{}
+	sessions.records++
 	return nil
 }
 
@@ -61,7 +70,12 @@ func (sessions *openSessions) closed(clientID string) error {
 		return err
 	}
 	delete(sessions.open, clientID)
-	return nil
+	sessions.records++
+
+	if sessions.records < 2*len(sessions.open)+compactMinRecords {
+		return nil
+	}
+	return sessions.compact()
 }
 
 func (sessions *openSessions) abandonAll(abort func(clientID string) error) (int, error) {
@@ -78,29 +92,43 @@ func (sessions *openSessions) abandonAll(abort func(clientID string) error) (int
 			return 0, err
 		}
 	}
-	if len(pending) == 0 {
+	if sessions.records == 0 {
 		return 0, nil
 	}
-	return len(pending), sessions.reset()
+	sessions.open = make(map[string]struct{})
+	return len(pending), sessions.compact()
 }
 
-func (sessions *openSessions) reset() error {
-	if err := sessions.log.Close(); err != nil {
+func (sessions *openSessions) compact() error {
+	tmpPath := sessions.path + ".tmp"
+	tmp, err := wal.OpenFile(tmpPath, nil)
+	if err != nil {
 		return err
 	}
-	if err := os.Remove(sessions.path); err != nil {
-		return fmt.Errorf("removing %q: %w", sessions.path, err)
+	for clientID := range sessions.open {
+		if err := tmp.Append(kindSessionOpened, 0, []byte(clientID)); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, sessions.path); err != nil {
+		return fmt.Errorf("replacing %q: %w", sessions.path, err)
 	}
 	if err := wal.SyncDir(filepath.Dir(sessions.path)); err != nil {
 		return fmt.Errorf("syncing directory of %q: %w", sessions.path, err)
 	}
-	log, err := wal.OpenFile(sessions.path, nil)
+
+	old := sessions.log
+	reopened, err := wal.OpenFile(sessions.path, nil)
 	if err != nil {
 		return err
 	}
-	sessions.log = log
-	sessions.open = make(map[string]struct{})
-	return nil
+	sessions.log = reopened
+	sessions.records = len(sessions.open)
+	return old.Close()
 }
 
 func (sessions *openSessions) close() error {
