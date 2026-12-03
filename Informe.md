@@ -157,14 +157,14 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 | Promedio | Exchange `q5_average` | Un solo valor, el promedio del cliente |
 | Control | Exchange `control` | Texto plano, no JSON: `ABORT <clientID>` o `COMPLETE <clientID>` |
 
-*Configuración de RabbitMQ.*
+**Configuración de RabbitMQ.**
 
 * **Colas compartidas:** las `N` réplicas de una etapa las consumen en competencia (`article_dates`, `article_sections`, `abstracts`, `recent_articles`). Cada mensaje lo procesa una sola, la que esté libre.
 * **Colas con afinidad:** cada una de las `K` réplicas de una etapa tiene su propia cola, `<nombre>_<k>` con `k` de 0 a `K-1`, y la consume ella sola (`vocabulary_<k>`, `word_counts_<k>`, `historical_counts_<k>`, `image_downloads_<k>`). Quien publica elige la cola con una clave, por ejemplo `fnv32a(word) % K`, así que una misma clave llega siempre a la misma réplica. Por eso `K`, la cantidad de réplicas de la etapa que consume la cola, no cambia mientras el sistema corre: si cambiara, la misma palabra iría a otra réplica.
 * **Difusión a todas las réplicas:** el promedio de Q5 y los avisos de control (`ABORT` y `COMPLETE`) tienen que llegarle a todas las réplicas de una etapa. Para eso se publican en un exchange y cada réplica tiene su propia cola enlazada a él, así que cada una recibe una copia. Se comporta como un fanout, aunque se resuelve con exchanges *direct* y una clave de enrutamiento por réplica.
-* **Confirmación y `prefetch`:** un consumidor confirma cada mensaje (`ack`) recién cuando terminó de procesarlo; hasta entonces RabbitMQ lo conserva. El `prefetch` es la cantidad de mensajes sin confirmar que RabbitMQ puede entregarle por adelantado a un consumidor. En la configuración de evaluación vale 4 en Q1 Filter y Q2 Filter, y 20 en el Tokenizer, Q3 Vocabulary Join, Q4 Word Counter, Q5 Avg Partial y Q5 Filter.
+* **Confirmación y prefetch:** un consumidor confirma cada mensaje (`ack`) recién cuando terminó de procesarlo; hasta entonces RabbitMQ lo conserva. El prefetch es la cantidad de mensajes sin confirmar que RabbitMQ puede entregarle por adelantado a un consumidor. En la configuración de evaluación vale 4 en Q1 Filter y Q2 Filter, y 20 en el Tokenizer, Q3 Vocabulary Join, Q4 Word Counter, Q5 Avg Partial y Q5 Filter.
 
-*Monitoreo.* Los procesos responden pings por UDP: `PING:<nonce>` y la respuesta `PONG:<nonce>`. Entre los monitores, el algoritmo Bully usa TCP con un mensaje binario de 8 bytes (`tipo` y `id` del emisor, ambos `uint32`): `ELECTION` (1), `OK` (2), `COORDINATOR` (3) y `HEARTBEAT` (4). Ambos se explican en la sección 4.
+**Monitoreo:** Los procesos responden pings por UDP: `PING:<nonce>` y la respuesta `PONG:<nonce>`. Entre los monitores, el algoritmo Bully usa TCP con un mensaje binario de 8 bytes (`tipo` y `id` del emisor, ambos `uint32`): `ELECTION` (1), `OK` (2), `COORDINATOR` (3) y `HEARTBEAT` (4). Ambos se explican en la sección 4.
 
 ### 3.2. Ingreso: cliente, Load Balancer y Gateway
 
@@ -183,17 +183,17 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 **Load Balancer**
 
 * **Qué hace:** responde a cada conexión con la dirección de un Gateway (`GatewayAssignment`) y la cierra. No interviene después: los datos van directo del cliente al Gateway.
-* **Replicación:** se puede replicar. El cliente tiene la lista de Load Balancers y consulta a uno por vez, rotando; como cualquiera responde igual, no necesitan coordinarse.
-* **Estado:** un contador con el próximo Gateway a asignar.
-* **Decisiones:** reparto *round-robin*: el balanceador asigna los Gateways en orden circular. Cada Load Balancer arranca el contador en una posición distinta, según su id, para que no asignen todos el mismo Gateway primero.
+* **Replicación:** el cliente tiene la lista de Load Balancers y consulta a uno por vez, rotando; como cualquiera responde igual, no necesitan coordinarse.
+* **Estado:** tiene un contador con el próximo Gateway a asignar.
+* **Decisiones:** se reparten los gateways por *round-robin*, este asigna los Gateways en orden circular. Cada Load Balancer arranca el contador en una posición distinta, según su id, para que no asignen todos el mismo Gateway primero.
 
 **Gateway**
 
 * **Qué hace:** recibe los batches por TCP, los publica en las tres colas de entrada y devuelve al cliente los resultados que llegan por `results_<gatewayID>`. Decide cuándo termina la sesión.
-* **Mensajes:** por TCP, los mismos del cliente en sentido inverso (ver 3.1). Por RabbitMQ publica en `article_dates`, `article_sections` y `abstracts`, colas compartidas por todos los Gateways, y consume `results_<gatewayID>`. Hay una cola de resultados por Gateway, porque cada resultado tiene que llegar al Gateway que tiene abierto el socket del cliente. El `clientID` es `<gatewayID>_<uuid>`: las etapas toman lo que va antes del último `_` para elegir la cola.
-* **Replicación:** se puede replicar. Cada cliente queda atendido por un solo Gateway durante toda su sesión.
+* **Mensajes:** por RabbitMQ publica en `article_dates`, `article_sections` y `abstracts`, colas compartidas por todos los Gateways, y consume `results_<gatewayID>`. Hay una cola de resultados por Gateway, porque cada resultado tiene que llegar al que tiene abierto el socket del cliente.
+* **Replicación:** se pueden utilizar mas replicas en caso de ser necesario.
 * **Estado:** una sesión en memoria por cliente, con lo que le falta cerrar a cada consulta.
-* **Termina cuando:** las cinco consultas cerraron; recién entonces envía el `EndOfRecords` de salida. Cada consulta cierra a su manera:
+* **Termina cuando:** las cinco consultas cerraron, recién entonces envía el `EndOfRecords` de salida. Cada consulta cierra a su manera:
   * Q1 y Q5: llegaron los `T` batches.
   * Q2: llegó, de cada batch, el manifiesto con las imágenes pedidas y todas esas imágenes, o el aviso de que no se pudo descargar.
   * Q3: llegó el EOF de cada uno de los `K` joins.
@@ -201,7 +201,7 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 * **Decisiones:**
   * **Numeración sin saltos:** el `batch_id` se asigna solo a los batches con artículos, así los números van de 1 a `T` sin huecos y `T` es el total real. Un batch vacío solo recibe el `Ack`.
   * **El Gateway conoce `T`:** cuando el cliente envía `EndOfRecords`, el Gateway publica en `abstracts` un EOF con `T` y lo registra para cerrar Q1, Q2 y Q5 por su cuenta, sin esperar un EOF de esas consultas.
-  * **Un envío por sesión:** cada sesión tiene su propia goroutine de envío, así un cliente lento no frena la lectura de resultados de los demás.
+  * **Un envío por sesión:** cada sesión tiene su propia goroutine de envío, así un cliente lento no frena la lectura de los resultados de los demás.
   * **Un resultado a la vez:** el Gateway envía cada resultado y espera el `Ack` del cliente antes del siguiente. Un mensaje de resultados se confirma a RabbitMQ recién cuando el cliente confirmó todos sus registros, así que lo que el cliente no recibió no se borra de la cola.
 
 ### 3.3. Q1 — Artículos históricos en inglés
@@ -213,9 +213,9 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 
 * **Qué hace:** filtra los artículos en inglés modificados hasta 2020 inclusive y devuelve `url` y `date_modified`.
 * **Mensajes:** consume `article_dates` y publica en `results_<gatewayID>` un resultado por batch, con su `batch_id`.
-* **Replicación:** se puede replicar. Las réplicas compiten por `article_dates`.
+* **Replicación:** se pueden utilizar mas replicas en caso de ser necesario. Estas compiten por `article_dates`.
 * **Estado:** ninguno, salvo los tombstones de los clientes que terminaron (4.8).
-* **Termina cuando:** no cierra la consulta: el Gateway cierra Q1 al recibir los `T` batches (ver 3.2).
+* **Termina cuando:** el Gateway lo cierra al recibir los `T` batches (ver 3.2).
 * **Decisiones:** publica un resultado por batch aunque no haya coincidencias, así el Gateway distingue "sin resultados" de "todavía no llegó". Por eso Q1 no necesita un EOF en `article_dates`.
 
 ### 3.4. Q2 — Biografías históricas y descarga de imágenes
@@ -223,17 +223,17 @@ TCP con un formato binario propio. Todo entero es un `uint32` en *big-endian*. U
 ![Diagrama de robustez de Q2](Diagramas/Robustez/DIagrama-robustez-q2.png)
 *Figura 7 — Robustez de Q2 (fuente en [DIagrama-robustez-q2.mmd](Diagramas/Robustez/DIagrama-robustez-q2.mmd)).*
 
-Q2 se divide en dos etapas para no consultar Internet por artículos que no cumplen el filtro: el Q2 Filter decide qué imágenes hay que bajar y el Image Fetcher las baja.
+Q2 se divide en dos etapas para no realizar consultas a la API de Wikimedia por artículos que no cumplen el filtro: el Q2 Filter decide qué imágenes hay que bajar y el Image Fetcher las baja.
 
 **Q2 Filter**
 
 * **Qué hace:** selecciona los artículos modificados hasta 2020 inclusive que tienen una sección `biography` o `biographie` y una referencia de imagen.
 * **Mensajes:** consume `article_sections`. Por cada artículo seleccionado publica un pedido en `image_downloads_<k>` (`request_id`, `name`, `url`, `image_ref`). Por cada batch publica además un manifiesto para el Gateway, con el `batch_id` y los `request_id` de ese batch, aunque la lista esté vacía.
-* **Replicación:** se puede replicar. Las réplicas compiten por `article_sections`.
-* **Estado:** ninguno, salvo los tombstones de los clientes que terminaron (4.8).
-* **Termina cuando:** no cierra la consulta: el Gateway la cierra al recibir los manifiestos de 1 a `T` y todas las imágenes que declaran (ver 3.2).
+* **Replicación:** se pueden utilizar mas replicas en caso de ser necesario. Las réplicas compiten por `article_sections`.
+* **Estado:** ninguno, salvo los tombstones de los clientes que finalizaron su ejecución (4.8).
+* **Termina cuando:** el Gateway la cierra al recibir los manifiestos de 1 a `T` y todas las imágenes esperadas (ver 3.2).
 * **Decisiones:**
-  * **`request_id` determinístico:** `<batch_id>:<índice>`. Si un batch se reentrega, genera los mismos pedidos.
+  * **Request_id determinístico:** `<batch_id>:<índice>`. Si un batch se reentrega, genera los mismos pedidos.
   * **Un fetcher fijo por imagen:** se elige con `fnv32a(clientID, request_id) % K`. Los fragmentos de una imagen salen siempre de un solo fetcher y no se intercalan con los de otro. El hash incluye el `request_id`, no solo el cliente, para que la carga se reparta parejo.
   * **Un manifiesto por batch:** el Gateway sabe qué imágenes esperar sin depender de un EOF de los fetchers.
 
@@ -241,13 +241,13 @@ Q2 se divide en dos etapas para no consultar Internet por artículos que no cump
 
 * **Qué hace:** descarga cada imagen de Wikimedia por HTTPS (`image_ref`), la parte en fragmentos de 64 KiB y los publica para el cliente. Si no la puede descargar, publica un `Q2Result` sin imagen, con el motivo en `error_kind` (por ejemplo `http_404` o `http_429`).
 * **Mensajes:** consume `image_downloads_<k>` y publica en `results_<gatewayID>` fragmentos (`Q2ImageChunk`) o el `Q2Result` de error.
-* **Replicación:** se puede replicar. Cada fetcher tiene su propia cola, así que no compiten.
-* **Estado:** la imagen que está bajando, en un archivo temporal que se borra al publicarla.
-* **Termina cuando:** no cierra la consulta: el Gateway da por completo cada pedido cuando recibe el último fragmento de la imagen o, si no se pudo descargar, el `Q2Result` con el error.
+* **Replicación:**  se pueden utilizar mas replicas en caso de ser necesario. Cada fetcher tiene su propia cola, así que no compiten entre si.
+* **Estado:** la imagen que se está bajando, se guarda en un archivo temporal que luego se borra al entregarla en el Gateway.
+* **Termina cuando:** el Gateway da por completo cada pedido, luego de recibir el último fragmento de la imagen o, caso contrario, el `Q2Result` con el error.
 * **Decisiones:**
-  * **Etapas separadas:** un receptor de pedidos, descargadores configurables (`Q2_DOWNLOAD_WORKERS`) y un único publicador. Se publica una imagen mientras se descargan otras. Un tope de pedidos pendientes (`Q2_MAX_PENDING_REQUESTS`) evita acumular trabajo.
-  * **Una descarga por segundo en total:** la API externa tiene cuotas de uso, así que las descargas se espacian. Los Image Fetchers se turnan sin comunicarse: usan el reloj, y el fetcher número `k` solo inicia una descarga en los segundos que cumplen `segundo mod K = k`, con `K` la cantidad de Image Fetchers. Así, en cada segundo le toca iniciar a uno solo.
-  * **Timeout y reintentos:** cada descarga tiene un timeout total de 5 s, reintentos incluidos, y hasta 3 reintentos. Se reintenta ante errores de red y respuestas 408 y 429, esperando 1 s o lo que indique el encabezado `Retry-After` si entra en el timeout.
+  * **Etapas separadas:** un receptor de pedidos, Downloaders configurables (`Q2_DOWNLOAD_WORKERS`) y un único publicador. Se publica una imagen mientras se descargan otras. Un tope de pedidos pendientes (`Q2_MAX_PENDING_REQUESTS`) evita acumular trabajo.
+  * **Una descarga por segundo en total:** la API externa tiene cuotas de uso, por lo que tenemos que espaciar las descargas. Los Image Fetchers se turnan sin comunicarse: usan el reloj, y el fetcher número `k` solo inicia una descarga en los segundos que cumplen `segundo mod K = k`, con `K` la cantidad de Image Fetchers. De esta manera, los reintentos respetan este mecanismo.
+  * **Timeout y reintentos:** cada descarga tiene un timeout total de 5 segundo y hasta 3 reintentos. Se reintenta ante errores de red y respuestas 408 y 429, esperando 1 segundo o lo que indique el encabezado `Retry-After`.
   * **Validación de la descarga:** una respuesta vacía, o de un tamaño distinto de `Content-Length`, se trata como error y se reintenta.
   * **La imagen no pasa entera por memoria:** se descarga a un archivo y se lee por fragmentos.
 
@@ -264,12 +264,12 @@ Q2 se divide en dos etapas para no consultar Internet por artículos que no cump
 * **Qué hace:** normaliza el abstract de cada artículo y, por cada batch, publica las cuatro salidas que alimentan Q3, Q4 y Q5.
 * **Normalización:** pasa el texto a minúsculas, extrae las palabras (secuencias de letras, dígitos y `_`) y descarta las stopwords (las listas de NLTK en inglés y francés, las mismas del notebook de referencia) y los tokens formados solo por dígitos.
 * **Mensajes:** consume `abstracts`. Por cada batch publica en `vocabulary_<k>`, `word_counts_<k>`, `historical_counts_<k>` y `recent_articles` (contenido en 2.2). Al recibir el EOF con `T`, lo reenvía a esas mismas colas.
-* **Replicación:** se puede replicar. Las réplicas compiten por la cola `abstracts`.
-* **Estado:** ninguno. Cualquier réplica puede procesar cualquier batch.
+* **Replicación:** se pueden utilizar mas replicas en caso de ser necesario. Estas compiten por la cola `abstracts`.
+* **Estado:** no tiene ninguno. Cualquier réplica puede procesar cualquier batch.
 * **Decisiones:**
   * **Un mensaje por batch y por destino, aunque vaya vacío.** Así cada consumidor ve todos los números de 1 a `T` y sabe cuándo cerró.
   * **El reparto depende de lo que cada consumidor necesita.** Las palabras (Q3 y Q4) se reparten por `fnv32a(word) % K`, con `K` la cantidad de réplicas de la etapa que las consume, para que todas las apariciones de una palabra lleguen al mismo shard: las de inglés y francés se cruzan en un mismo join, y cada counter cuenta una parte disjunta. Los conteos de Q5 se reparten por `batch_id mod K`, para que un batch reentregado caiga siempre en el mismo partial y se pueda descartar como repetido.
-  * **Los abstracts vacíos no cuentan para Q5.** Un abstract no vacío que queda sin palabras sí cuenta, con 0.
+  * **Los abstracts vacíos no cuentan para Q5.** aunque un abstract no vacío que queda sin palabras sí cuenta (con 0).
 
 **Ejemplo.** Un batch con dos artículos:
 
@@ -295,8 +295,8 @@ Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en
 **Q3 Vocabulary Join**
 
 * **Qué hace:** devuelve las palabras que aparecen tanto en abstracts en inglés como en francés de un mismo cliente, sin repetir y sin filtrar por fecha.
-* **Mensajes:** consume `vocabulary_<k>`: por cada batch, los pares `(word, language)` que le tocan según el hash de la palabra, ya normalizados por el Tokenizer (minúsculas, sin stopwords ni tokens numéricos) y sin repetir dentro del batch. El Tokenizer envía un mensaje por batch a cada Q3 Vocabulary Join, aunque vaya vacío, para que cada uno vea todos los números de 1 a `T`. Publica en `results_<gatewayID>` un resultado por batch con las palabras que acaban de aparecer en los dos idiomas, solo si hay alguna, y al terminar un EOF con su `join_id`.
-* **Replicación:** se puede replicar. Cada Q3 Vocabulary Join tiene su propia cola, `vocabulary_<k>`, y una palabra llega siempre al mismo (cola con afinidad, ver 3.1).
+* **Mensajes:** consume `vocabulary_<k>`: por cada batch, los pares `(word, language)` que le tocan según el hash de la palabra, ya normalizados por el Tokenizer (minúsculas, sin stopwords ni tokens numéricos) y sin repetir dentro del batch. El Tokenizer envía un mensaje por batch a cada Q3 Vocabulary Join (aunque vaya vacío) para que cada uno vea todos los batches de 1 a `T`. Publica en `results_<gatewayID>` un resultado por batch con las palabras que acaban de aparecer en los dos idiomas (solo si hay alguna palabra) y al terminar un EOF con su `join_id`.
+* **Replicación:**  se pueden utilizar mas replicas en caso de ser necesario. Cada Q3 Vocabulary Join tiene su propia cola, `vocabulary_<k>`, y una palabra llega siempre al misma replica (ver 3.1).
 * **Estado:** por cliente, para cada palabra, si apareció en inglés, en francés y si ya se envió.
 * **Termina cuando:** recibió el EOF con `T` y vio todos los batches de 1 a `T`. Entonces publica lo pendiente y su EOF. El Gateway cierra Q3 cuando llegaron los EOF de los `K` joins (ver 3.2).
 * **Decisiones:**
@@ -313,7 +313,7 @@ Tras normalizar, A queda en `cat sat mat cat` (4 palabras, con repetidas) y B en
 
 * **Qué hace:** cuenta, por cliente, en cuántos abstracts aparece cada palabra que le toca (una vez por abstract, sin stopwords) y publica su top 20 local.
 * **Mensajes:** consume `word_counts_<k>`: por cada batch, pares `(word, count)`, donde `count` es en cuántos abstracts del batch aparece la palabra (ver el ejemplo en 3.5). El Tokenizer envía un mensaje por batch a cada Q4 Word Counter, aunque vaya vacío, para que cada uno vea todos los números de 1 a `T`. Publica en `partial_top20` su top 20 junto con su id de shard.
-* **Replicación:** se puede replicar. Cada Q4 Word Counter tiene su propia cola, `word_counts_<k>`, y una palabra llega siempre al mismo (cola con afinidad, ver 3.1).
+* **Replicación:**  se pueden utilizar mas replicas en caso de ser necesario. Cada Q4 Word Counter tiene su propia cola, `word_counts_<k>`, y una palabra llega siempre al mismo (cola con afinidad, ver 3.1).
 * **Estado:** por cliente, el conteo de cada palabra y qué batches ya vio.
 * **Termina cuando:** recibió el EOF con `T` y vio todos los batches de 1 a `T`. Entonces publica su top 20 local.
 * **Decisiones:**
@@ -341,7 +341,7 @@ Q5 compara dos grupos de artículos que llegan por caminos separados: los de has
 
 * **Qué hace:** suma las palabras y cuenta los artículos históricos de los batches que le tocan, y publica su suma y su cantidad.
 * **Mensajes:** consume `historical_counts_<k>`: la cantidad de palabras del abstract de cada artículo hasta 2020. Publica en `avg_partials` `(shard, sum, count)`.
-* **Replicación:** se puede replicar. El batch `batch_id` va al Q5 Avg Partial número `batch_id mod K`, que tiene su propia cola (cola con afinidad, ver 3.1).
+* **Replicación:**  se pueden utilizar mas replicas en caso de ser necesario. El batch `batch_id` va al Q5 Avg Partial número `batch_id mod K`, que tiene su propia cola (cola con afinidad, ver 3.1).
 * **Estado:** por cliente, la suma y la cantidad acumuladas y qué batches ya vio.
 * **Termina cuando:** recibió el EOF con `T` y vio todos los batches que le corresponden. Entonces publica su suma y su cantidad.
 * **Decisiones:**
@@ -364,7 +364,7 @@ Q5 compara dos grupos de artículos que llegan por caminos separados: los de has
 
 * **Qué hace:** selecciona los artículos desde 2021 cuya cantidad de palabras supera el promedio histórico del cliente.
 * **Mensajes:** consume los artículos recientes de `recent_articles` (`url`, `n_words`) y, por separado, el promedio de cada cliente, que le llega a su cola `q5_average_<i>` (una por réplica, ver 3.1). Publica en `results_<gatewayID>` un resultado por batch, `(url, word_count)` de los que superan el promedio, aunque no haya ninguno.
-* **Replicación:** se puede replicar. Las `N` réplicas compiten por `recent_articles` y el promedio llega a todas.
+* **Replicación:** se pueden utilizar mas replicas en caso de ser necesario. Las `N` réplicas compiten por `recent_articles` y el promedio llega a todas.
 * **Estado:** por cliente, el promedio y los artículos que llegaron antes que él, guardados en disco para no acumularlos en memoria.
 * **Termina cuando:** no cierra la consulta: el Gateway cierra Q5 al recibir los `T` batches (ver 3.2).
 * **Decisiones:**
@@ -389,7 +389,7 @@ Un contenedor puede caer en cualquier punto de su ejecución, sin apagado ordena
 
 * **Caída de cualquier contenedor propio:** un Q4 Word Counter muere a mitad de un batch, o un Gateway muere con sesiones abiertas.
 * **Caídas superpuestas:** un contenedor puede estar caído mientras otro se recupera, y el mismo contenedor puede volver a caer mientras recupera su estado.
-* **Caída del cliente o del Gateway:** la consulta no se retoma. Vuelve a empezar como una consulta nueva y el sistema libera lo que dejó la anterior. Al Gateway lo reinicia su monitor. Al cliente no lo reinicia ningún monitor, porque no es un componente del sistema sino un programa que lanza el usuario.
+* **Caída del cliente o del Gateway:** la consulta no se retoma, sino que vuelve a empezar como una consulta nueva y el sistema libera lo que dejó la anterior. Al Gateway lo reinicia su monitor, en cambio, el cliente no, ya que no es un componente del sistema sino un programa que lanza el usuario.
 * **Caída de un monitor, incluido el líder:** se elige otro líder con Bully (4.4).
 * **Mensajes repetidos:** RabbitMQ reentrega todo lo que no tuvo `ACK` si el proceso cae antes de confirmarlo.
 * **Conexión cortada con RabbitMQ o con el otro extremo de un socket:** el proceso termina y se reinicia (4.3).
@@ -398,7 +398,7 @@ Un contenedor puede caer en cualquier punto de su ejecución, sin apagado ordena
 
 * **RabbitMQ no cae.** Lo establece el enunciado. Por eso las colas no son durables y los monitores no lo vigilan.
 * **No caen los tres monitores a la vez.** La cátedra lo permite. Si cayeran, nadie reiniciaría nada.
-* **Wikimedia puede fallar.** El Image Fetcher reintenta y, si no lo logra, degrada a "sin imagen". No se considera una falla del sistema.
+* **Wikimedia puede fallar.** El Image Fetcher reintenta y, si no lo logra, informa que no pudo descargarla. No se considera una falla del sistema.
 
 ### 4.2. Qué pasa si cae cada componente
 
@@ -406,7 +406,7 @@ Un monitor reinicia a todos los contenedores del sistema salvo al cliente (4.3).
 
 | Componente | Qué se pierde | Cómo se recupera |
 | --- | --- | --- |
-| **Cliente** | La consulta en curso | La rehace desde cero con una sesión nueva. El sistema libera lo que esa consulta había ocupado (4.9) |
+| **Cliente** | La consulta en curso | La rehace desde cero con una sesión nueva. El sistema libera cualquier dato de la consulta caida (4.9) |
 | **Load Balancer** | Nada, no tiene estado | El cliente prueba con otro Load Balancer (4.9) |
 | **Gateway** | Las conexiones de sus clientes y sus sesiones | Las sesiones abiertas quedan registradas en un WAL. Al reiniciar se liberan, y los clientes rehacen la consulta (4.8, 4.9) |
 | **Q1 Filter, Q2 Filter y Tokenizer** | Nada, no tienen estado | El mensaje que estaba en proceso vuelve a la cola y lo reprocesa otra réplica. Los duplicados se descartan (4.5, 4.7) |
@@ -414,18 +414,17 @@ Un monitor reinicia a todos los contenedores del sistema salvo al cliente (4.3).
 | **Monitor** | La detección de caídas, si era el líder | Los demás monitores eligen un líder nuevo (4.4) |
 
 ![Diagrama de robustez operativa](Diagramas/Robustez/Diagrama-robustez-operativa.png)
-*Figura 15 — Robustez operativa: detección y reinicio, recuperación del procesamiento y liberación de sesiones (fuente en [Diagrama-robustez-operativa.mmd](Diagramas/Robustez/Diagrama-robustez-operativa.mmd)).*
+*Figura 15 — Robustez operativa: detección y reinicio, recuperación del procesamiento y liberación de sesiones (fuente en [Diagrama-robustez-operativa.png](Diagramas/Robustez/Diagrama-robustez-operativa.png)).*
 
 ### 4.3. Detección de caídas y reinicio
 
-Para detectar y reiniciar contenedores caídos se implementaron los monitores: contenedores propios, separados de los que procesan datos. Cada uno recibe la lista de contenedores a vigilar y, mientras es líder, verifica periódicamente que cada uno responda. Cuando uno deja de responder, le pide a Docker que lo reinicie. Qué monitor es el líder lo decide Bully (4.4).
+Para detectar y reiniciar contenedores caídos se implementaron los monitores: contenedores que estan separados de los que procesan datos. Cada uno recibe la lista de contenedores a vigilar y, mientras es líder, verifica periódicamente que cada uno responda. Cuando uno deja de responder, le pide a Docker que lo reinicie. Qué monitor es el líder lo decide Bully (4.4).
 
-* **Falla que resuelve:** un contenedor que cae no vuelve solo, y la etapa que lo contenía deja de avanzar.
+* **Falla que resuelve:** un contenedor que cae no vuelve solo, y la querie deja de avanzar.
 * **Cómo funciona:**
   * El líder le envía a cada contenedor un `PING` por UDP con un identificador único (*nonce*) una vez por segundo y espera un `PONG` con el mismo nonce durante 500 ms. El nonce evita confundir la respuesta atrasada de un ping anterior.
   * Cuando un contenedor acumula varios pings seguidos sin respuesta, se lo reinicia.
-  * Aunque el mensaje sea un `PING`, se trata de un *healthcheck* y no de un simple ping de red, porque la respuesta refleja el estado del componente: un worker que sufre un error del que no puede recuperarse, por ejemplo una falla al escribir el WAL, deja de responder a propósito. El monitor lo reinicia como si hubiera caído.
-  * Docker se usa solo para reiniciar. Que un contenedor esté vivo lo decide la respuesta al `PING`, no Docker.
+  * Se trata de un *healthcheck* porque la respuesta refleja el estado del componente: un worker que sufre un error del que no puede recuperarse, por ejemplo una falla al escribir el WAL, deja de responder a propósito. El monitor lo reinicia como si hubiera caído.
 * **Configuración:**
   * `TARGETS`: lista de contenedores que vigila el monitor.
   * `CHECK_INTERVAL_MS` (1000): intervalo entre pings.
@@ -438,17 +437,17 @@ Para detectar y reiniciar contenedores caídos se implementaron los monitores: c
 * **Alternativas descartadas:**
   * *Heartbeats desde cada contenedor hacia el monitor:* cada contenedor tendría que saber quién es el líder, y el líder cambia con cada elección. Con el `PING` los contenedores son pasivos, y cada componente decide a su manera cuándo responder.
   * *Responder `NOK` ante un error:* el monitor ya cuenta como fallida cualquier respuesta distinta de `PONG`, así que daría lo mismo. Se decidió dejar de responder, que es más simple.
-* **Implementación:** el responder de cada contenedor está en `common/healthcheck`. Los pings, los umbrales y el reinicio están en `monitor/monitor`, en `healthchecker.go` y `docker_restarter.go`.
+* **Implementación:** la respuesta de cada contenedor está en `common/healthcheck`. Los pings, los umbrales y el reinicio están en `monitor/monitor`, en `healthchecker.go` y `docker_restarter.go`.
 
 ### 4.4. Elección de líder (Bully)
 
-Solo un monitor puede hacer los pings y reiniciar contenedores en un momento dado. Si lo hicieran todos, varios reiniciarían el mismo contenedor a la vez. Y si hubiera un único monitor, su caída dejaría al sistema sin reinicios. Por eso hay varios monitores que eligen un líder con Bully, implementado por nosotros.
+Solo un monitor puede hacer los pings y reiniciar contenedores en un momento dado. Si lo hicieran todos, varios reiniciarían el mismo contenedor a la vez. Y si hubiera un único monitor, su caída dejaría al sistema sin reinicios. Por eso hay varios monitores que eligen un líder con Bully.
 
 * **Falla que resuelve:** que el monitor caiga y nadie reinicie nada, o que varios monitores reinicien a la vez el mismo contenedor.
 * **Cómo funciona:**
   * Cada monitor tiene un ID fijo (`MONITOR_ID`) y conoce a los demás (`PEERS`). Siempre lidera el de ID mayor que esté vivo.
   * Se comunican por TCP, en el puerto 9091, con los mensajes `ELECTION`, `OK` y `COORDINATOR` del algoritmo, y un `HEARTBEAT` que el líder envía periódicamente. Cada mensaje ocupa 8 bytes: el tipo y el ID de quien lo envía, de 4 bytes cada uno.
-  * Un monitor inicia una elección cuando arranca, cuando deja de recibir `HEARTBEAT` del líder o cuando recibe uno de un líder de ID menor al suyo. Por eso un monitor de ID mayor que vuelve a levantarse le toma el liderazgo al actual.
+  * Un monitor inicia una elección cuando arranca, cuando deja de recibir `HEARTBEAT` del líder o cuando recibe uno de un líder de ID menor al suyo. Por eso un monitor de ID mayor que vuelve a levantarse toma el liderazgo.
   * El líder incluye a los demás monitores entre los contenedores que vigila, así que reinicia a uno caído, incluso al líder anterior.
 * **Configuración:**
   * Intervalo entre `HEARTBEAT` (1 s).
