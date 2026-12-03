@@ -5,23 +5,23 @@ flowchart LR
     subgraph GROUP2["Gateway ×G · retorno de resultados"]
     API(("Socket<br/>TCP/IP"))
     RX(("TCP Handler<br/>del Gateway<br/>client_id → socket"))
-    SESSION(("Sesiones<br/>client_id → socket<br/>EOF por réplica"))
+    SESSION(("Sesiones<br/>client_id → socket<br/>Q1: batch_id 1..T"))
     GW(("Gateway<br/>Collector"))
     end
     P(("Gateway<br/>×G"))
     Q1(("Q1 Filter<br/>×N"))
     C(("Client<br/>destinatario"))
     Q1Q@{ shape: h-cyl, label: "article_dates<br/>language, url,<br/>date_modified<br/>1 cola · N consumidores" }
-    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>Q1: url, date_modified<br/>type, client_id, query_id" }
-    P -->|"Lotes + EOF"| Q1Q
-    Q1Q -->|"Reparte lotes"| Q1
-    Q1 -->|"Inglés ≤ 2020 → URL y fecha<br/>EOF tras cierre coordinado"| RQ
-    RQ -->|"N filtros<br/>filter_id único"| GW
+    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>Q1: batch_id + records<br/>type, client_id, query_id" }
+    P -->|"Batch con<br/>batch_id"| Q1Q
+    Q1Q -->|"1 filtro libre<br/>reentrega sin ACK"| Q1
+    Q1 -->|"1 resultado por batch_id, incluso vacío<br/>publisher confirm → ACK de entrada"| RQ
+    RQ -->|"Deduplica por<br/>batch_id"| GW
     GW --- SESSION
     SESSION --- RX
     RX --- API
     API --> C
-    GW -->|"Envía resultados; espera ACK · Fin al cerrar las consultas"| API
+    GW -->|"Envía resultados; espera ACK · Fin: batch_id 1..T"| API
     classDef control fill:#edf7f3,stroke:#438d78,color:#2d475d;
     class P,Q1,C,RX,GW control;
     classDef boundary fill:#eaf3fd,stroke:#368be6,color:#2d475d;

@@ -62,7 +62,7 @@
 <path d="M 655.5,395.5 H 732.5" stroke="#cc980c" fill="none" stroke-width="0.8"/>
 <text x="694.0" y="345.1" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6" font-weight="700" fill="#2d475d">Sesiones</text>
 <text x="694.0" y="353.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6" font-weight="400" fill="#2d475d">client_id → socket</text>
-<text x="694.0" y="361.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6" font-weight="400" fill="#2d475d">EOF por réplica</text>
+<text x="694.0" y="361.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6" font-weight="400" fill="#2d475d">Q1: batch_id 1..T</text>
 <path d="M 204.5,150.5 H 325.5 C 333.5,150.5 333.5,197.5 325.5,197.5 H 204.5 Z" stroke="#8582b4" fill="#f0f1f9" stroke-width="0.8"/>
 <ellipse cx="204.5" cy="174.0" rx="6" ry="23.5" fill="#f0f1f9" stroke="#8582b4" stroke-width=".8"/>
 <text x="264.5" y="160.56" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="700" fill="#2d475d">article_dates</text>
@@ -72,19 +72,21 @@
 <path d="M 955.5,329.5 H 1083.5 C 1091.5,329.5 1091.5,377.5 1083.5,377.5 H 955.5 Z" stroke="#8582b4" fill="#f0f1f9" stroke-width="0.8"/>
 <ellipse cx="955.5" cy="353.5" rx="6" ry="24.0" fill="#f0f1f9" stroke="#8582b4" stroke-width=".8"/>
 <text x="1019.0" y="344.54" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="700" fill="#2d475d">results_&lt;gatewayID&gt;</text>
-<text x="1019.0" y="353.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">Q1: url, date_modified</text>
+<text x="1019.0" y="353.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">Q1: batch_id + records</text>
 <text x="1019.0" y="362.46" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.4" font-weight="400" fill="#2d475d">type, client_id, query_id</text>
-<rect x="146.25234375" y="157.96" width="43.4953125" height="10.799999999999999" fill="#f8fbff"/>
-<text x="168.0" y="164.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">Lotes + EOF</text>
-<rect x="340.18046875" y="157.96" width="45.6390625" height="10.799999999999999" fill="#f8fbff"/>
-<text x="363" y="164.0" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7" font-weight="400" fill="#2d475d">Reparte lotes</text>
-<rect x="716.6765625" y="227.93" width="114.646875" height="24.799999999999997" fill="#f8fbff"/>
-<text x="774" y="235.05" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="8.5" font-weight="400" fill="#2d475d">Inglés ≤ 2020 → URL y fecha</text>
-<text x="774" y="246.95" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="8.5" font-weight="400" fill="#2d475d">EOF tras cierre coordinado</text>
-<rect x="900.46875" y="327.844" width="44.0625" height="20.04" fill="#ffffff"/>
-<text x="922.5" y="333.74" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">N filtros</text>
-<text x="922.5" y="343.26" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">filter_id único</text>
-<rect x="519.90703125" y="400.1" width="196.1859375" height="11.5" fill="#fafcff"/>
-<text x="618.0" y="406.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">Envía resultados; espera ACK · Fin al cerrar las consultas</text>
+<rect x="145.0" y="153.5" width="46.0" height="20.0" fill="#f8fbff"/>
+<text x="168.0" y="159.4" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">Batch con</text>
+<text x="168.0" y="168.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">batch_id</text>
+<rect x="334.0" y="153.5" width="58.0" height="20.0" fill="#f8fbff"/>
+<text x="363.0" y="159.4" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">1 filtro libre</text>
+<text x="363.0" y="168.9" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">reentrega sin ACK</text>
+<rect x="692.0" y="227.93" width="164.0" height="24.8" fill="#f8fbff"/>
+<text x="774.0" y="235.05" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="8.5" font-weight="400" fill="#2d475d">1 resultado por batch_id, incluso vacío</text>
+<text x="774.0" y="246.95" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="8.5" font-weight="400" fill="#2d475d">publisher confirm → ACK de entrada</text>
+<rect x="896.5" y="327.844" width="52.0" height="20.04" fill="#ffffff"/>
+<text x="922.5" y="333.74" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">Deduplica por</text>
+<text x="922.5" y="343.26" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="6.8" font-weight="400" fill="#2d475d">batch_id</text>
+<rect x="525.0" y="400.1" width="186.0" height="11.5" fill="#fafcff"/>
+<text x="618.0" y="406.5" text-anchor="middle" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#2d475d">Envía resultados; espera ACK · Fin: batch_id 1..T</text>
 <text x="36" y="565.0" text-anchor="start" dominant-baseline="central" font-family="Liberation Sans,Arial,sans-serif" font-size="7.5" font-weight="400" fill="#627e99">TCP Handler y Collector pertenecen al mismo Gateway. Retorno: results_&lt;gatewayID&gt; → Collector → socket de la sesión.</text>
 </svg>

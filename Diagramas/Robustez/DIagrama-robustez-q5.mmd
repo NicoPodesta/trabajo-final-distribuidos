@@ -2,48 +2,52 @@
 %% SVG/PNG conservan las posiciones; Mermaid usa distribución automática.
 %% Q5 · promedio histórico y artículos recientes
 flowchart LR
-    subgraph GROUP1["Q5 Partial · por réplica"]
-    Q5A(("Q5 Avg<br/>Partial · ×N"))
-    SUM(("Suma y cantidad<br/>por client_id<br/>memoria"))
+    subgraph GROUP1["Q5 Partial · por shard"]
+    Q5A(("Q5 Avg<br/>Partial · ×K"))
+    SUM(("Suma, cantidad<br/>watermark y T<br/>por client_id"))
+    PWAL["WAL + snapshot<br/>replay al reiniciar"]
     end
     subgraph GROUP2["Q5 Filter · por worker"]
     Q5F(("Q5 Filter<br/>×N"))
-    F5["Pendientes por cliente<br/>filter_&lt;id&gt;/&lt;client_id&gt;.jsonl"]
-    E5(("Promedio y fin<br/>por client_id<br/>memoria"))
+    F5["WAL por client_id<br/>retenidos + promedio + drenado<br/>fsync antes de ACK<br/>replay · sin snapshot"]
+    E5(("Promedio + control<br/>de drenado<br/>por client_id"))
     end
     subgraph GROUP4["Gateway ×G · retorno de resultados"]
     API(("Socket<br/>TCP/IP"))
     RX(("TCP Handler<br/>del Gateway<br/>client_id → socket"))
-    SESSION(("Sesiones<br/>client_id → socket<br/>EOF por réplica"))
+    SESSION(("Sesiones<br/>client_id → socket<br/>Q5: batch_id 1..T"))
     GW(("Gateway<br/>Collector"))
     end
     Q5G(("Q5 Avg<br/>Aggregator · ×1"))
+    AWAL["WAL por client_id<br/>parciales por shard<br/>replay · sin snapshot"]
     P(("Gateway<br/>×G"))
     T(("Tokenizer<br/>×N"))
     C(("Client<br/>destinatario"))
-    OLDQ@{ shape: h-cyl, label: "historical_counts<br/>n_words · year ≤ 2020<br/>1 cola · N consumidores" }
-    PARTQ@{ shape: h-cyl, label: "avg_partials<br/>sum, count<br/>1 cola · 1 consumidor" }
+    OLDQ@{ shape: h-cyl, label: "historical_counts_&lt;k&gt;<br/>batch_id, n_words · year ≤ 2020<br/>k = batch_id mod K · 1 consumidor" }
+    PARTQ@{ shape: h-cyl, label: "avg_partials<br/>shard, sum, count<br/>1 cola · 1 consumidor" }
     EX["Exchange<br/>q5_average · direct"]
-    AQ@{ shape: h-cyl, label: "promedio<br/>client_id, valor entero<br/>1 cola por Q5 Filter" }
+    AQ@{ shape: h-cyl, label: "q5_average_&lt;i&gt;<br/>client_id, valor entero<br/>1 cola por Q5 Filter" }
     TQ@{ shape: h-cyl, label: "abstracts<br/>url, language,<br/>date_modified, abstract<br/>1 cola · N consumidores" }
-    CQ@{ shape: h-cyl, label: "recent_articles<br/>url, n_words · year ≥ 2021<br/>1 cola · N consumidores" }
-    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>Q5: url, word_count<br/>type, client_id, query_id" }
-    P -->|"Lotes + EOF"| TQ
+    CQ@{ shape: h-cyl, label: "recent_articles<br/>batch_id, url, n_words · year ≥ 2021<br/>1 cola · N consumidores" }
+    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>Q5: batch_id, url, word_count<br/>type, client_id, query_id" }
+    P -->|"Batches 1..T + EOF(T)"| TQ
     TQ -->|"Cuenta tokens<br/>Con repetición"| T
-    T -->|"Históricos ≤ 2020<br/>n_words"| OLDQ
-    OLDQ -->|"Datos / EOF"| Q5A
-    Q5A ---|"Acumula suma<br/>y cantidad"| SUM
-    Q5A -->|"Parcial + EOF<br/>Cierre por conteo"| PARTQ
-    PARTQ -->|"Espera N EOF"| Q5G
-    Q5G -->|"Promedio entero<br/>Sin históricos: 0"| EX
-    EX -->|"Difunde promedio"| AQ
+    T -->|"1 mensaje por batch<br/>incluso vacío"| OLDQ
+    OLDQ -->|"Batch / EOF(T)<br/>incluye vacíos"| Q5A
+    Q5A ---|"Cierra: EOF(T) +<br/>batches asignados"| SUM
+    SUM --- PWAL
+    Q5A -->|"1 parcial por shard<br/>sin EOF · confirm → ACK"| PARTQ
+    PARTQ -->|"Dedup por shard<br/>espera K únicos"| Q5G
+    Q5G --- AWAL
+    Q5G -->|"Promedio entero · confirm<br/>Sin históricos: 0"| EX
+    EX -->|"Difusión confirmada"| AQ
     AQ -->|"Promedio por cliente"| Q5F
-    T -->|"Recientes &gt; 2020<br/>URL y n_words"| CQ
-    CQ -->|"Reparte candidatos<br/>Selecciona n_words &gt; promedio"| Q5F
-    Q5F <-->|"Pendientes en disco<br/>Lee y borra al filtrar"| F5
-    Q5F ---|"Promedio / fin"| E5
-    Q5F -->|"URL y word_count<br/>EOF tras procesar pendientes"| RQ
-    RQ -->|"N filtros<br/>N EOF"| GW
+    T -->|"1 mensaje por batch<br/>incluso vacío"| CQ
+    CQ -->|"1 réplica por batch, incluso vacío<br/>EOF(T) se ignora · selecciona n_words &gt; promedio"| Q5F
+    Q5F <-->|"Retiene antes<br/>del promedio"| F5
+    Q5F --- E5
+    Q5F -->|"1 resultado por batch_id, incluso vacío<br/>publisher confirm → ACK"| RQ
+    RQ -->|"Dedup por batch_id<br/>Fin: batches 1..T"| GW
     GW --- SESSION
     SESSION --- RX
     RX --- API
@@ -58,6 +62,6 @@ flowchart LR
     classDef queue fill:#f0f1f9,stroke:#8582b4,color:#2d475d;
     class OLDQ,PARTQ,AQ,TQ,CQ,RQ queue;
     classDef file fill:#fff7e9,stroke:#b88837,color:#2d475d;
-    class F5 file;
+    class PWAL,AWAL,F5 file;
     classDef exchange fill:#f0f1f9,stroke:#8582b4,color:#2d475d;
     class EX exchange;

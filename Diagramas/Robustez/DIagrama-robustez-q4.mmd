@@ -4,31 +4,35 @@
 flowchart LR
     subgraph GROUP1["Q4 · por partición"]
     Q4C(("Q4 Word<br/>Counter · ×K"))
-    F4(("Conteos Q4<br/>word → count<br/>en memoria"))
+    F4(("Conteos + watermark<br/>word → count<br/>batches 1..T · total T"))
+    WALC["WAL + snapshot<br/>replay al reiniciar"]
     end
     subgraph GROUP3["Gateway ×G · retorno de resultados"]
     API(("Socket<br/>TCP/IP"))
     RX(("TCP Handler<br/>del Gateway<br/>client_id → socket"))
-    SESSION(("Sesiones<br/>client_id → socket<br/>EOF por réplica"))
+    SESSION(("Sesiones<br/>client_id → socket<br/>Q4: 1 EOF del Merger"))
     GW(("Gateway<br/>Collector"))
     end
     P(("Gateway<br/>×G"))
     T(("Tokenizer<br/>preagrega por lote<br/>×N"))
     Q4M(("Q4 Top 20<br/>Merger · ×1"))
+    WALM["WAL de tops por shard<br/>replay · sin snapshot"]
     C(("Client<br/>destinatario"))
     TQ@{ shape: h-cyl, label: "abstracts<br/>url, language,<br/>date_modified, abstract<br/>1 cola · N consumidores" }
-    WQ@{ shape: h-cyl, label: "word_counts_&lt;k&gt;<br/>word, count por lote<br/>K colas · fnv32a(word) % K" }
-    TOPQ@{ shape: h-cyl, label: "partial_top20<br/>[(word, count)]<br/>hasta 20 por partición" }
-    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>Q4: [(word, count)]<br/>type, client_id, query_id" }
-    P -->|"Lotes + EOF"| TQ
+    WQ@{ shape: h-cyl, label: "word_counts_&lt;k&gt;<br/>batch_id, word, count<br/>K colas · fnv32a(word) % K<br/>incluso vacío · EOF(T)" }
+    TOPQ@{ shape: h-cyl, label: "partial_top20<br/>shard + [(word, count)]<br/>1 mensaje por partición" }
+    RQ@{ shape: h-cyl, label: "results_&lt;gatewayID&gt;<br/>Q4: [(word, count)]<br/>top global + 1 EOF" }
+    P -->|"Batches 1..T<br/>+ EOF(T)"| TQ
     TQ -->|"Normaliza<br/>abstracts"| T
-    T -->|"Cuenta abstracts<br/>Reparte por hash"| WQ
-    WQ -->|"Datos / EOF"| Q4C
-    Q4C <-->|"Suma por palabra"| F4
-    Q4C -->|"Top parcial<br/>tras T EOF"| TOPQ
-    TOPQ -->|"Tops + EOF"| Q4M
-    Q4M -->|"Top global tras K EOF<br/>count ↓; word ↑"| RQ
-    RQ -->|"1 EOF<br/>del Merger"| GW
+    T -->|"1 batch por shard, incluso vacío<br/>fnv32a(word) % K"| WQ
+    WQ -->|"Batches 1..T<br/>+ EOF(T)"| Q4C
+    Q4C <-->|"Dedup batch_id<br/>suma por palabra"| F4
+    F4 --- WALC
+    Q4C -->|"1 top + shard<br/>tras EOF(T) + batches 1..T<br/>confirm → ACK"| TOPQ
+    TOPQ -->|"K shards únicos<br/>sin EOF"| Q4M
+    Q4M ---|"Dedup shard"| WALM
+    Q4M -->|"Top global + 1 EOF<br/>tras K shards únicos<br/>confirm → ACK · count ↓; word ↑"| RQ
+    RQ -->|"Top + 1 EOF<br/>del Merger"| GW
     GW --- SESSION
     SESSION --- RX
     RX --- API
@@ -42,3 +46,5 @@ flowchart LR
     class SESSION,F4 entity;
     classDef queue fill:#f0f1f9,stroke:#8582b4,color:#2d475d;
     class TQ,WQ,TOPQ,RQ queue;
+    classDef file fill:#fff7e9,stroke:#b88837,color:#2d475d;
+    class WALC,WALM file;
