@@ -12,7 +12,7 @@ participant "API Wikimedia\n(HTTPS)" as WM
 participant "Gateway" as GW
 actor "Client" as CLI
 
-Q2F -> IMG : pedido de descarga (nombre, URL, ref)
+Q2F -> IMG : pedido de descarga (request_id, nombre, URL, ref)
 
 IMG -> WM : GET https://upload.wikimedia.org/...
 WM --> IMG : 200 OK (bytes de la imagen)
@@ -20,23 +20,29 @@ WM --> IMG : 200 OK (bytes de la imagen)
 note over IMG #LightYellow
   Almacena temporalmente la imagen en disco
   y la divide en chunks de hasta 64 KiB.
+  El chunk 0 incluye nombre y URL.
 end note
 
-loop Por cada chunk [1..M]
-  IMG -> GW : chunk(seq: j, total: M, bytes)
+loop Chunks previos [last=0]
+  IMG -> GW : chunk(image_id=request_id, seq, last=0, bytes)
   GW -> CLI : chunk binario (TCP)
   CLI --> GW : ACK de aplicación (TCP)
 end
 
+IMG -> GW : último chunk(image_id=request_id, seq=M-1, last=1, bytes)
+GW -> CLI : último chunk binario (TCP)
+CLI --> GW : ACK de aplicación (TCP)
+
 note over CLI #LightGreen
-  El cliente reensambla los M fragmentos
-  y consolida la imagen definitiva en disco.
+  El cliente reensambla desde seq=0 y,
+  al recibir last=1, consolida la imagen en disco.
 end note
 
-IMG -> GW : EOF de imagen
 note over IMG #LightCyan
-  Elimina el archivo temporal en disco
-  y libera el cupo de descarga.
+  Tras los confirms de publicación, registra request_id en WAL
+  antes del ACK a RabbitMQ del pedido de entrada.
+  Al recuperar, cache y WAL evitan repetir GET o republicar;
+  luego elimina el temporal y libera el cupo.
 end note
 
 @enduml
