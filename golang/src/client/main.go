@@ -10,6 +10,7 @@ import (
 
 	"trabajo-final-distribuidos/client/client"
 	"trabajo-final-distribuidos/common/config"
+	"trabajo-final-distribuidos/common/logger"
 )
 
 func loadLoadBalancers() ([]string, error) {
@@ -95,6 +96,8 @@ func loadConfig() (client.ClientConfig, error) {
 }
 
 func run() int {
+	logger.Setup()
+
 	workerConfig, err := loadConfig()
 	if err != nil {
 		slog.Error("While loading config", "err", err)
